@@ -23,6 +23,22 @@ def guard_no_test_split(path: Path) -> None:
         )
 
 
+def guard_train_only_split(path: Path) -> None:
+    """Raise LockedSplitError if the path refers to val.csv or test.csv."""
+    if path.name.lower() in {"val.csv", "test.csv"} or path.stem.lower() in {"val", "test"}:
+        raise LockedSplitError(
+            f"Refusing to load holdout split '{path}' in train-only Stage 3."
+        )
+
+
+def load_train_only(train_path: Path = DEFAULT_TRAIN_PATH) -> pd.DataFrame:
+    """Load train.csv only while strictly blocking val.csv and test.csv."""
+    guard_train_only_split(train_path)
+    if not train_path.exists():
+        raise FileNotFoundError(f"Train CSV not found: {train_path}")
+    return pd.read_csv(train_path)
+
+
 def load_train_val(
     train_path: Path = DEFAULT_TRAIN_PATH,
     val_path: Path = DEFAULT_VAL_PATH,

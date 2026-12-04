@@ -10,7 +10,13 @@ from mw_ml.features import (
     build_physics_features,
     build_raw_features,
 )
-from mw_ml.io import LockedSplitError, guard_no_test_split, load_train_val
+from mw_ml.io import (
+    LockedSplitError,
+    guard_no_test_split,
+    guard_train_only_split,
+    load_train_only,
+    load_train_val,
+)
 
 
 def _sample_frame() -> pd.DataFrame:
@@ -103,3 +109,12 @@ def test_locked_test_split_guard_raises(tmp_path: Path) -> None:
         load_train_val(fake_train, fake_test)
     with pytest.raises(LockedSplitError):
         load_train_val(fake_test, fake_train)
+
+    fake_val = tmp_path / "val.csv"
+    fake_val.write_text("a\n1\n", encoding="utf-8")
+    with pytest.raises(LockedSplitError):
+        guard_train_only_split(Path("data/processed/val.csv"))
+    with pytest.raises(LockedSplitError):
+        load_train_only(fake_val)
+    with pytest.raises(LockedSplitError):
+        load_train_only(fake_test)

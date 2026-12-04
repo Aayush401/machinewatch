@@ -6,6 +6,8 @@
 # Data and ML artifacts
 /data/
 /mlruns/
+/mlflow.db
+/mlartifacts/
 *.pt
 *.pkl
 *.joblib

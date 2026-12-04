@@ -21,6 +21,10 @@ ml = [
     "scikit-learn",
     "scipy",
     "matplotlib",
+    "xgboost",
+    "lightgbm",
+    "mlflow",
+    "joblib",
 ]
 dev = [
     "pytest",
