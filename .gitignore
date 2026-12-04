@@ -8,6 +8,7 @@
 /mlruns/
 /mlflow.db
 /mlartifacts/
+/models/
 *.pt
 *.pkl
 *.joblib

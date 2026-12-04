@@ -1,0 +1,28 @@
+{
+  "model": "lgbm",
+  "feature_set": "PHYSICS",
+  "seed": 0,
+  "params": {
+    "colsample_bytree": 0.674532937330704,
+    "learning_rate": 0.10913100954910915,
+    "max_depth": 6,
+    "min_child_samples": 39,
+    "n_estimators": 228,
+    "reg_lambda": 0.18789800436355142,
+    "subsample": 0.8470541988303508
+  },
+  "cv_mean_pr_auc": 0.7184190182112682,
+  "cv_std_pr_auc": 0.14151118204009533,
+  "model_size_mb": 0.43625450134277344,
+  "selection_reason": "Selected `lgbm` with highest mean CV PR-AUC (0.7184), beating runner-up `xgb` (0.6750) by 0.0434 (> 0.02).",
+  "threshold_10_to_1": 0.33049042460784406,
+  "val_metrics": {
+    "pr_auc": 0.8128375101108785,
+    "roc_auc": 0.9555953395851094,
+    "brier": 0.007041614868194723,
+    "recall_at_precision_0_5": 0.8,
+    "recall_at_0_5": 0.7333333333333333,
+    "precision_at_0_5": 0.9428571428571428
+  },
+  "passed_val_gate": true
+}

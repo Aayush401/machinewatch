@@ -1,0 +1,9 @@
+{
+  "locked": true,
+  "model": "lgbm",
+  "feature_set": "PHYSICS",
+  "val_pr_auc": 0.8128375101108785,
+  "val_roc_auc": 0.9555953395851094,
+  "val_brier": 0.007041614868194723,
+  "passed_gate": true
+}

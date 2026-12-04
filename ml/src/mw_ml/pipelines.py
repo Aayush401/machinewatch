@@ -1,6 +1,8 @@
-"""Sklearn pipeline builders for Stage 3 models and feature sets."""
+"""Sklearn pipeline builders for Stage 3 and Stage 4 models and feature sets."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from lightgbm import LGBMClassifier
 from sklearn.compose import ColumnTransformer
@@ -23,6 +25,7 @@ def build_pipeline(
     seed: int = 0,
     *,
     scale_pos_weight: float = 1.0,
+    model_params: dict[str, Any] | None = None,
 ) -> Pipeline:
     """Build an unfitted sklearn Pipeline for a given model, feature set, and random seed."""
     if model_name not in VALID_MODELS:
@@ -53,45 +56,55 @@ def build_pipeline(
         remainder="drop",
         verbose_feature_names_out=False,
     )
-    # Preserve feature names across ColumnTransformer -> classifier (prevents LightGBM warnings).
     preprocessor.set_output(transform="pandas")
 
+    overrides = dict(model_params or {})
+
     if model_name == "dummy":
-        clf = DummyClassifier(strategy="prior", random_state=seed)
+        params: dict[str, Any] = {"strategy": "prior", "random_state": seed, **overrides}
+        clf = DummyClassifier(**params)
     elif model_name == "logreg":
-        clf = LogisticRegression(
-            class_weight="balanced",
-            max_iter=1000,
-            random_state=seed,
-        )
+        params = {
+            "class_weight": "balanced",
+            "max_iter": 1000,
+            "random_state": seed,
+            **overrides,
+        }
+        clf = LogisticRegression(**params)
     elif model_name == "rf":
-        clf = RandomForestClassifier(
-            n_estimators=300,
-            class_weight="balanced_subsample",
-            n_jobs=1,
-            random_state=seed,
-        )
+        params = {
+            "n_estimators": 300,
+            "class_weight": "balanced_subsample",
+            **overrides,
+            "n_jobs": 1,
+            "random_state": seed,
+        }
+        clf = RandomForestClassifier(**params)
     elif model_name == "xgb":
-        clf = XGBClassifier(
-            n_estimators=300,
-            max_depth=4,
-            learning_rate=0.05,
-            tree_method="hist",
-            scale_pos_weight=scale_pos_weight,
-            n_jobs=1,
-            random_state=seed,
-            eval_metric="logloss",
-        )
+        params = {
+            "n_estimators": 300,
+            "max_depth": 4,
+            "learning_rate": 0.05,
+            "tree_method": "hist",
+            "eval_metric": "logloss",
+            **overrides,
+            "scale_pos_weight": scale_pos_weight,
+            "n_jobs": 1,
+            "random_state": seed,
+        }
+        clf = XGBClassifier(**params)
     else:  # model_name == "lgbm"
-        clf = LGBMClassifier(
-            n_estimators=300,
-            max_depth=4,
-            learning_rate=0.05,
-            scale_pos_weight=scale_pos_weight,
-            n_jobs=1,
-            verbose=-1,
-            random_state=seed,
-        )
+        params = {
+            "n_estimators": 300,
+            "max_depth": 4,
+            "learning_rate": 0.05,
+            **overrides,
+            "scale_pos_weight": scale_pos_weight,
+            "n_jobs": 1,
+            "verbose": -1,
+            "random_state": seed,
+        }
+        clf = LGBMClassifier(**params)
 
     return Pipeline(
         [
