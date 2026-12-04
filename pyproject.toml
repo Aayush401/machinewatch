@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ml = [
+    "pandas",
+    "numpy",
+]
 dev = [
     "pytest",
     "httpx",

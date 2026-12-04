@@ -4,8 +4,8 @@
 .env.*
 
 # Data and ML artifacts
-data/
-mlruns/
+/data/
+/mlruns/
 *.pt
 *.pkl
 *.joblib
