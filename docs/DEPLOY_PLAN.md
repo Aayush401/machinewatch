@@ -8,7 +8,7 @@ Browser -> Cloudflare Workers static assets (frontend/) -> Render Docker web ser
 
 - **Frontend (`frontend/`)**: Static Vite/React bundle deployed via **Cloudflare Workers static assets** (`frontend/wrangler.jsonc`, `"directory": "./dist"`, `"not_found_handling": "single-page-application"`, no Worker `"main"` script and no `run_worker_first`). We use Workers static assets rather than classic Cloudflare Pages because it is the Cloudflare dashboard's current default deployment flow.
   - **Free tier facts**: Static asset requests and data bandwidth are free and unlimited/unmetered on the Workers Free plan (static asset hits without `run_worker_first` or a Worker script do not count against the 100,000/day Worker invocation quota); platform limits allow up to 20,000 files per Worker version and up to 25 MiB per file.
-- **Backend (`Dockerfile`)**: Backend-only `python:3.11-slim-bookworm` container running FastAPI + `uvicorn` (`--workers 1`) and the locked `lgbm-physics-v1` artifact on a **Render Docker web service**.
+- **Backend (`Dockerfile`)**: Backend-only `python:3.11-slim-bookworm` container running FastAPI + `uvicorn` (`--workers 1`) and the locked `lgbm-physics-v1` artifact on a **Render Docker web service** (`https://machinewatch-api.onrender.com`).
 - **Database**: Managed serverless **Neon Postgres** accessed over `postgresql+psycopg://` (`sslmode=require`).
 
 ## Environment Variables (Names Only)

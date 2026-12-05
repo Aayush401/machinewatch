@@ -325,7 +325,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
             status_code = locals().get("response").status_code if "response" in locals() else 500
-            LOGGER.info(
+            log_fn = (
+                LOGGER.debug
+                if request.method == "GET" and request.url.path == "/health"
+                else LOGGER.info
+            )
+            log_fn(
                 "http_request",
                 extra={
                     "request_id": req_id,

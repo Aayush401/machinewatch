@@ -201,3 +201,58 @@ def test_simulate_derived_features_rejects_machine_id_and_rate_limits() -> None:
     limited = client.post("/api/v1/simulate", json=payload)
     assert limited.status_code == 429
     assert limited.json()["error"]["code"] == "rate_limit_exceeded"
+
+
+def test_health_logs_at_debug_while_other_requests_log_at_info() -> None:
+    app = create_app(Settings(database_url=None))
+    stream = io.StringIO()
+    logger = logging.getLogger("mw_api")
+    orig_handlers = logger.handlers[:]
+    orig_level = logger.level
+    orig_disabled = logger.disabled
+    orig_propagate = logger.propagate
+    test_handler = logging.StreamHandler(stream)
+    test_handler.setFormatter(JsonFormatter())
+    logger.addHandler(test_handler)
+    logger.disabled = False
+
+    try:
+        client = TestClient(app)
+        logger.setLevel(logging.INFO)
+        assert client.get("/health").status_code == 200
+        assert client.get("/api/v1/model").status_code == 200
+
+        info_records = [
+            json.loads(line)
+            for line in stream.getvalue().strip().splitlines()
+            if line.strip()
+        ]
+        assert all(rec["path"] != "/health" for rec in info_records)
+        assert any(
+            rec["path"] == "/api/v1/model" and rec["level"] == "INFO"
+            for rec in info_records
+        )
+
+        stream.truncate(0)
+        stream.seek(0)
+        logger.setLevel(logging.DEBUG)
+        assert client.get("/health").status_code == 200
+
+        debug_records = [
+            json.loads(line)
+            for line in stream.getvalue().strip().splitlines()
+            if line.strip()
+        ]
+        assert any(
+            rec["method"] == "GET"
+            and rec["path"] == "/health"
+            and rec["status_code"] == 200
+            and rec["level"] == "DEBUG"
+            for rec in debug_records
+        )
+    finally:
+        logger.removeHandler(test_handler)
+        logger.handlers = orig_handlers
+        logger.setLevel(orig_level)
+        logger.disabled = orig_disabled
+        logger.propagate = orig_propagate
