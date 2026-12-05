@@ -256,3 +256,27 @@ def test_health_logs_at_debug_while_other_requests_log_at_info() -> None:
         logger.setLevel(orig_level)
         logger.disabled = orig_disabled
         logger.propagate = orig_propagate
+
+
+def test_root_route_get_head_and_excluded_from_openapi() -> None:
+    app = create_app(Settings(database_url=None))
+    client = TestClient(app)
+
+    expected = {
+        "name": "MachineWatch API",
+        "docs": "/docs",
+        "health": "/health",
+        "model": "/api/v1/model",
+        "note": "Portfolio demo on a public synthetic dataset",
+    }
+    get_resp = client.get("/")
+    assert get_resp.status_code == 200
+    assert get_resp.json() == expected
+
+    head_resp = client.head("/")
+    assert head_resp.status_code == 200
+    assert head_resp.content == b""
+
+    openapi_resp = client.get("/openapi.json")
+    assert openapi_resp.status_code == 200
+    assert "/" not in openapi_resp.json()["paths"]

@@ -427,6 +427,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             message="An unexpected internal error occurred.",
         )
 
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    @limiter.exempt
+    def root() -> dict[str, str]:
+        """Return API discovery metadata without appearing in OpenAPI schema."""
+        return {
+            "name": "MachineWatch API",
+            "docs": "/docs",
+            "health": "/health",
+            "model": "/api/v1/model",
+            "note": "Portfolio demo on a public synthetic dataset",
+        }
+
     @app.get(
         "/health",
         summary="Liveness check",

@@ -198,6 +198,7 @@ def test_docker_and_ci_configurations_are_valid() -> None:
     assert '--workers 1' in entrypoint
     assert "--proxy-headers" in entrypoint
     assert '--forwarded-allow-ips="*"' in entrypoint
+    assert "--no-access-log" in entrypoint
 
     bench_bytes = (ROOT / "scripts" / "bench_docker.sh").read_bytes()
     assert b"\r\n" not in bench_bytes, "scripts/bench_docker.sh must use LF line endings"

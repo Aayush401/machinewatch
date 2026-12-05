@@ -38,3 +38,18 @@ Record mistakes, root causes, and lessons learned here.
 - **What happened**: Initial Lighthouse measurements were taken against the Vite dev server (`npm run dev`), reporting Performance 40 due to unbundled ESM transforms and HMR overhead rather than production assets.
 - **Root cause**: Measuring a development server conflates dev-mode bundling latency with real user bundle cost.
 - **Fix / Prevention**: Re-measured against the built production preview (`npm run build` + `npm run preview`, verified against running backend on port `8000`) and logged exact before/after metrics in `docs/PERF_LOG.md`. Rule: **audit the production build, and make a claim only if a document in the repo proves it**.
+
+### 2026-12-05 — Cloudflare dashboard flow used Workers static assets instead of classic Pages
+- **What happened**: The initial deployment plan assumed classic Cloudflare Pages, but the Cloudflare dashboard's current default flow deploys static sites through Cloudflare Workers static assets and requires `wrangler.jsonc` before deployment.
+- **Root cause**: Dashboard defaults shifted away from classic Pages without first verifying the live deployment flow and config requirements.
+- **Fix / Prevention**: Added `frontend/wrangler.jsonc` (`assets.directory = "./dist"`, `not_found_handling = "single-page-application"`, pinned `wrangler` devDependency), verified with `npx wrangler deploy --dry-run`, and updated `docs/DEPLOY_PLAN.md`.
+
+### 2026-12-05 — First live frontend load failed with CORS error
+- **What happened**: Opening the newly deployed Cloudflare Workers URL failed API calls with a browser CORS error because `CORS_ORIGINS` on Render had not yet been updated to include the live site origin before testing.
+- **Root cause**: `CORS_ORIGINS` on Render still lacked the deployed frontend URL (`https://machinewatch.ayushchabhadiya1.workers.dev`) when testing began.
+- **Fix / Prevention**: Rule: **set `CORS_ORIGINS` on the backend host before verifying a deploy, and test the live site in an incognito browser window**.
+
+### 2026-12-05 — Local test rows landed in the production Neon database
+- **What happened**: Local integration/manual runs wrote test rows into the production Neon Postgres database because local `.env` `DATABASE_URL` points directly at the production database.
+- **Root cause**: Local development shared the same Neon branch/connection string as the deployed service without environment isolation.
+- **Fix / Prevention**: Rule: **create and use a separate Neon branch in local `.env` for development and testing before adding authentication**.

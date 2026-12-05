@@ -15,4 +15,5 @@ exec uvicorn --factory mw_api.main:create_app \
   --port "${PORT:-8000}" \
   --workers 1 \
   --proxy-headers \
-  --forwarded-allow-ips="*"
+  --forwarded-allow-ips="*" \
+  --no-access-log
