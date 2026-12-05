@@ -11,6 +11,13 @@
 
 All newly added npm packages are licensed under `OFL-1.1`, `ISC`, `MIT`, or `MIT OR Apache-2.0`.
 
+## Backend Authentication Packages
+
+| Package | Version | License (verified from `.dist-info/licenses/LICENSE`) | Purpose |
+| --- | --- | --- | --- |
+| `PyJWT` | `2.15.1` | `MIT` | HS256 JWT signing and verification |
+| `argon2-cffi` | `25.1.0` | `MIT` | Direct Argon2id password hashing (`m=19456`, `t=2`, `p=1`) and rehash checks without wrapper overhead |
+
 ## Dataset Attribution
 - **Dataset**: AI4I 2020 Predictive Maintenance Dataset (synthetic industrial telemetry)
 - **Source**: UCI Machine Learning Repository (`https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset`)

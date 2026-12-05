@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import uuid
 from collections.abc import Generator
 from pathlib import Path
 
@@ -17,9 +18,11 @@ from mw_api.config import Settings, normalize_database_url
 from mw_api.db import create_db_engine, create_session_factory
 from mw_api.main import create_app
 from mw_api.models import Machine, ModelVersion, Prediction
+from mw_api.security import create_access_token
 from mw_api.seeding import seed_database
 
 pytestmark = pytest.mark.db
+TEST_JWT_SECRET = "db-integration-test-jwt-secret-at-least-32-bytes"
 
 
 def _get_test_db_url() -> str:
@@ -66,10 +69,14 @@ def db_engine(test_db_url: str) -> Generator[Engine, None, None]:
 @pytest.fixture()
 def clean_db(db_engine: Engine) -> Generator[Engine, None, None]:
     with db_engine.begin() as conn:
-        conn.execute(text("TRUNCATE TABLE predictions, machines, model_versions RESTART IDENTITY CASCADE"))
+        conn.execute(
+            text("TRUNCATE TABLE audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE")
+        )
     yield db_engine
     with db_engine.begin() as conn:
-        conn.execute(text("TRUNCATE TABLE predictions, machines, model_versions RESTART IDENTITY CASCADE"))
+        conn.execute(
+            text("TRUNCATE TABLE audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE")
+        )
 
 
 @pytest.fixture()
@@ -78,7 +85,7 @@ def seeded_app_client(clean_db: Engine, test_db_url: str) -> Generator[TestClien
     with session_factory() as session:
         seed_database(session)
 
-    app = create_app(Settings(database_url=test_db_url))
+    app = create_app(Settings(database_url=test_db_url, jwt_secret=TEST_JWT_SECRET, _env_file=None))
     with TestClient(app) as client:
         yield client
 
@@ -96,9 +103,31 @@ def _sample_run(**overrides: object) -> dict[str, object]:
     return payload
 
 
+def _auth_header(client: TestClient, username: str = "tester_one") -> dict[str, str]:
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"username": username, "password": "correct-horse-passphrase"},
+    )
+    assert reg.status_code == 201
+    token = reg.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
 def test_alembic_downgrade_upgrade_round_trip(test_db_url: str, db_engine: Engine) -> None:
     _ = db_engine
     cfg = _make_alembic_config(test_db_url)
+    command.downgrade(cfg, "0001_initial_schema")
+    with db_engine.connect() as conn:
+        tables_v1 = {
+            row[0]
+            for row in conn.execute(
+                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            ).all()
+        }
+    assert {"model_versions", "machines", "predictions"}.issubset(tables_v1)
+    assert "users" not in tables_v1
+    assert "audit_log" not in tables_v1
+
     command.downgrade(cfg, "base")
     command.upgrade(cfg, "head")
 
@@ -106,17 +135,25 @@ def test_alembic_downgrade_upgrade_round_trip(test_db_url: str, db_engine: Engin
         tables = {
             row[0]
             for row in conn.execute(
+                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            ).all()
+        }
+        pred_cols = {
+            row[0]
+            for row in conn.execute(
                 text(
-                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'predictions'"
                 )
             ).all()
         }
-    assert {"model_versions", "machines", "predictions"}.issubset(tables)
+    assert {"model_versions", "machines", "predictions", "users", "audit_log"}.issubset(tables)
+    assert "user_id" in pred_cols
 
 
 def test_alembic_keeps_mw_api_logger_enabled(test_db_url: str, db_engine: Engine) -> None:
     _ = db_engine
-    create_app(Settings(database_url=None))
+    create_app(Settings(database_url=None, jwt_secret=TEST_JWT_SECRET, _env_file=None))
     mw_api_logger = logging.getLogger("mw_api")
     mw_http_logger = logging.getLogger("mw_api.http")
     mw_inf_logger = logging.getLogger("mw_ml.inference")
@@ -141,19 +178,16 @@ def test_db_constraints_enforce_integrity(clean_db: Engine) -> None:
         active_model = session.scalar(select(ModelVersion).where(ModelVersion.is_active.is_(True)))
         assert active_model is not None
 
-        # Duplicate machine name raises IntegrityError.
         session.add(Machine(name="DEMO-001", machine_type="L", is_demo=True))
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
 
-        # Bad machine_type raises IntegrityError.
         session.add(Machine(name="BAD-TYPE", machine_type="X", is_demo=True))
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
 
-        # Bad failure_probability (> 1.0) raises IntegrityError.
         session.add(
             Prediction(
                 model_version_id=active_model.id,
@@ -175,7 +209,6 @@ def test_db_constraints_enforce_integrity(clean_db: Engine) -> None:
             session.commit()
         session.rollback()
 
-        # Bad Type on predictions raises IntegrityError.
         session.add(
             Prediction(
                 model_version_id=active_model.id,
@@ -220,21 +253,29 @@ def test_api_ready_machines_predict_and_filters(
     ]
     assert all(m["is_demo"] is True for m in machines_data["items"])
 
-    # Invalid input returns 422.
-    bad_resp = seeded_app_client.post("/api/v1/predict", json=_sample_run(torque_nm=999.0))
+    headers = _auth_header(seeded_app_client)
+
+    bad_resp = seeded_app_client.post(
+        "/api/v1/predict",
+        json=_sample_run(torque_nm=999.0),
+        headers=headers,
+    )
     assert bad_resp.status_code == 422
     assert bad_resp.json()["error"]["code"] == "validation_error"
 
-    # Unknown machine_id returns 404.
     missing_machine = seeded_app_client.post(
         "/api/v1/predict",
         json=_sample_run(machine_id=99999),
+        headers=headers,
     )
     assert missing_machine.status_code == 404
     assert missing_machine.json()["error"]["code"] == "not_found"
 
-    # Store low-risk and high-risk predictions.
-    low_resp = seeded_app_client.post("/api/v1/predict", json=_sample_run(machine_id=1))
+    low_resp = seeded_app_client.post(
+        "/api/v1/predict",
+        json=_sample_run(machine_id=1),
+        headers=headers,
+    )
     assert low_resp.status_code == 200
     low_data = low_resp.json()
     assert low_data["alert"] is False
@@ -243,7 +284,6 @@ def test_api_ready_machines_predict_and_filters(
         42.8 * 1551.0 * (2.0 * math.pi / 60.0)
     )
 
-    # /simulate must NOT persist any row to predictions.
     sim_resp = seeded_app_client.post("/api/v1/simulate", json=_sample_run())
     assert sim_resp.status_code == 200
     assert sim_resp.json()["derived_features"]["temp_diff_k"] == pytest.approx(308.6 - 298.1)
@@ -258,33 +298,35 @@ def test_api_ready_machines_predict_and_filters(
             torque_nm=72.0,
             tool_wear_min=210.0,
         ),
+        headers=headers,
     )
     assert high_resp.status_code == 200
     high_data = high_resp.json()
     assert high_data["alert"] is True
     assert high_data["risk_band"] == "high"
 
-    # Verify DB persistence directly.
     session_factory = create_session_factory(clean_db)
     with session_factory() as session:
         stored_count = len(session.scalars(select(Prediction)).all())
     assert stored_count == 2
 
-    # Pagination and filters.
-    page1 = seeded_app_client.get("/api/v1/predictions?limit=1&offset=0")
+    page1 = seeded_app_client.get("/api/v1/predictions?limit=1&offset=0", headers=headers)
     assert page1.status_code == 200
     p1 = page1.json()
     assert p1["total"] == 2
     assert len(p1["items"]) == 1
     assert p1["items"][0]["id"] == high_data["id"]
 
-    alerts_only = seeded_app_client.get("/api/v1/predictions?alert=true&risk_band=high&machine_id=2")
+    alerts_only = seeded_app_client.get(
+        "/api/v1/predictions?alert=true&risk_band=high&machine_id=2",
+        headers=headers,
+    )
     assert alerts_only.status_code == 200
     a_data = alerts_only.json()
     assert a_data["total"] == 1
     assert a_data["items"][0]["id"] == high_data["id"]
 
-    over_limit = seeded_app_client.get("/api/v1/predictions?limit=101")
+    over_limit = seeded_app_client.get("/api/v1/predictions?limit=101", headers=headers)
     assert over_limit.status_code == 422
 
 
@@ -294,24 +336,38 @@ def test_api_predict_rate_limit_and_db_down_503(clean_db: Engine, test_db_url: s
         seed_database(session)
 
     limited_app = create_app(
-        Settings(database_url=test_db_url, predict_rate_limit="2/minute", rate_limit="60/minute")
+        Settings(
+            database_url=test_db_url,
+            jwt_secret=TEST_JWT_SECRET,
+            predict_rate_limit="2/minute",
+            rate_limit="60/minute",
+            _env_file=None,
+        )
     )
     with TestClient(limited_app) as client:
-        assert client.post("/api/v1/predict", json=_sample_run()).status_code == 200
-        assert client.post("/api/v1/predict", json=_sample_run()).status_code == 200
-        blocked = client.post("/api/v1/predict", json=_sample_run())
+        headers = _auth_header(client, username="ratelimit_user")
+        assert client.post("/api/v1/predict", json=_sample_run(), headers=headers).status_code == 200
+        assert client.post("/api/v1/predict", json=_sample_run(), headers=headers).status_code == 200
+        blocked = client.post("/api/v1/predict", json=_sample_run(), headers=headers)
         assert blocked.status_code == 429
         assert blocked.json()["error"]["code"] == "rate_limit_exceeded"
 
     bad_db_app = create_app(
         Settings(
             database_url="postgresql+psycopg://postgres:postgres@127.0.0.1:59999/bad_db",
+            jwt_secret=TEST_JWT_SECRET,
             db_connect_timeout=1,
             db_retry_attempts=2,
+            _env_file=None,
         )
     )
+    token, _ = create_access_token(uuid.uuid4(), TEST_JWT_SECRET, 30)
     with TestClient(bad_db_app) as bad_client:
         assert bad_client.get("/ready").status_code == 503
-        pred_503 = bad_client.post("/api/v1/predict", json=_sample_run())
+        pred_503 = bad_client.post(
+            "/api/v1/predict",
+            json=_sample_run(),
+            headers={"Authorization": f"Bearer {token}"},
+        )
         assert pred_503.status_code == 503
         assert pred_503.json()["error"]["code"] in {"service_unavailable", "database_unavailable"}

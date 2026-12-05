@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 
 import { ApiClientError, fetchMachines, fetchPredictions } from '../api/client'
 import { RiskBadge } from '../components/RiskBadge'
@@ -140,10 +141,15 @@ export function HistoryPage() {
           </div>
         ) : items.length === 0 ? (
           <div className="state-box">
-            <p className="empty-title">No predictions yet</p>
+            <p className="empty-title">No runs yet. Log your first run</p>
             <p className="muted">
-              Submit a run on Log a run or adjust your active filters to see stored runs.
+              {alertFilter !== 'all' || riskFilter !== 'all' || machineFilter !== 'all'
+                ? 'No stored runs match your active filters.'
+                : 'Your saved runs appear here under your private account history.'}
             </p>
+            <Link to="/score" className="btn btn-primary btn-sm">
+              Log a run
+            </Link>
           </div>
         ) : (
           <>

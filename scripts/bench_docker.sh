@@ -55,6 +55,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 container = os.environ["MW_CONTAINER"]
@@ -64,7 +65,9 @@ output_file = Path(os.environ["MW_OUTPUT_FILE"])
 startup_s = float(os.environ["MW_STARTUP_S"])
 image_size_bytes = int(os.environ["MW_IMAGE_SIZE_BYTES"])
 
-payload = json.dumps(
+MAX_PEAK_MEMORY_BYTES = 400 * 1024 * 1024
+
+sim_payload = json.dumps(
     {
         "type": "L",
         "air_temperature_k": 300.1,
@@ -76,10 +79,10 @@ payload = json.dumps(
 ).encode("utf-8")
 
 
-def post_simulate() -> float:
+def post_json(path: str, data: bytes, expected_status: int = 200) -> float:
     req = urllib.request.Request(
-        f"{base_url}/api/v1/simulate",
-        data=payload,
+        f"{base_url}{path}",
+        data=data,
         method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json"},
     )
@@ -87,11 +90,11 @@ def post_simulate() -> float:
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             body = resp.read()
-            if resp.status != 200:
-                raise RuntimeError(f"Expected 200, got {resp.status}: {body!r}")
+            if resp.status != expected_status:
+                raise RuntimeError(f"Expected {expected_status} on {path}, got {resp.status}: {body!r}")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"POST /api/v1/simulate failed HTTP {exc.code}: {detail}") from exc
+        raise RuntimeError(f"POST {path} failed HTTP {exc.code}: {detail}") from exc
     return (time.perf_counter() - t0) * 1000.0
 
 
@@ -118,16 +121,28 @@ def parse_size_bytes(token: str) -> int:
 
 print("Sending 20 warm-up requests to POST /api/v1/simulate ...")
 for _ in range(20):
-    post_simulate()
+    post_json("/api/v1/simulate", sim_payload)
 
-latencies_ms: list[float] = []
+sim_latencies_ms: list[float] = []
+print("Sending 200 sequential timed requests to POST /api/v1/simulate ...")
+for _ in range(200):
+    sim_latencies_ms.append(post_json("/api/v1/simulate", sim_payload))
+
+bench_username = f"bench_{uuid.uuid4().hex[:10]}"
+bench_password = f"bench-{uuid.uuid4().hex}-passphrase"
+auth_payload = json.dumps({"username": bench_username, "password": bench_password}).encode("utf-8")
+
+print(f"Registering ephemeral bench user {bench_username} ...")
+post_json("/api/v1/auth/register", auth_payload, expected_status=201)
+
+login_latencies_ms: list[float] = []
 stats_mem_bytes: int | None = None
 stats_raw = ""
 
-print("Sending 200 sequential timed requests to POST /api/v1/simulate ...")
-for i in range(200):
-    latencies_ms.append(post_simulate())
-    if i == 19:
+print("Sending 20 sequential timed requests to POST /api/v1/auth/login ...")
+for i in range(20):
+    login_latencies_ms.append(post_json("/api/v1/auth/login", auth_payload))
+    if i == 9:
         proc = subprocess.run(
             ["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container],
             capture_output=True,
@@ -139,7 +154,7 @@ for i in range(200):
         stats_mem_bytes = parse_size_bytes(used_part)
 
 if stats_mem_bytes is None:
-    raise RuntimeError("Failed to capture docker stats memory sample during load.")
+    raise RuntimeError("Failed to capture docker stats memory sample during login load.")
 
 cgroup_cmd = (
     "if [ -r /sys/fs/cgroup/memory.peak ]; then "
@@ -158,11 +173,18 @@ cg_out = cg_proc.stdout.strip()
 cgroup_source, cg_num_str = cg_out.split(":", 1)
 cgroup_peak_bytes = int(cg_num_str.strip())
 
-print(f"Cgroup peak ({cgroup_source}): {cgroup_peak_bytes} bytes ({cgroup_peak_bytes / (1024**2):.2f} MiB)")
+print(f"Cgroup peak after logins ({cgroup_source}): {cgroup_peak_bytes} bytes ({cgroup_peak_bytes / (1024**2):.2f} MiB)")
 print(f"Docker stats sample: {stats_raw} -> {stats_mem_bytes} bytes ({stats_mem_bytes / (1024**2):.2f} MiB)")
 
 if cgroup_peak_bytes <= 0 or stats_mem_bytes <= 0:
     print("ERROR: Invalid zero or negative memory measurement.", file=sys.stderr)
+    sys.exit(1)
+
+if cgroup_peak_bytes > MAX_PEAK_MEMORY_BYTES:
+    print(
+        f"ERROR: Cgroup peak memory {cgroup_peak_bytes / (1024**2):.2f} MiB exceeds 400 MiB limit.",
+        file=sys.stderr,
+    )
     sys.exit(1)
 
 ratio = max(cgroup_peak_bytes, stats_mem_bytes) / min(cgroup_peak_bytes, stats_mem_bytes)
@@ -175,10 +197,13 @@ if ratio > 3.0:
     )
     sys.exit(1)
 
-sorted_lat = sorted(latencies_ms)
-median_ms = round(statistics.median(sorted_lat), 2)
-p95_idx = math.ceil(0.95 * len(sorted_lat)) - 1
-p95_ms = round(sorted_lat[p95_idx], 2)
+sorted_sim = sorted(sim_latencies_ms)
+sim_median_ms = round(statistics.median(sorted_sim), 2)
+sim_p95_ms = round(sorted_sim[math.ceil(0.95 * len(sorted_sim)) - 1], 2)
+
+sorted_login = sorted(login_latencies_ms)
+login_median_ms = round(statistics.median(sorted_login), 2)
+login_p95_ms = round(sorted_login[math.ceil(0.95 * len(sorted_login)) - 1], 2)
 
 results = {
     "image_tag": image_tag,
@@ -186,9 +211,12 @@ results = {
     "image_size_mb": round(image_size_bytes / (1000**2), 2),
     "startup_seconds": startup_s,
     "warmup_requests": 20,
-    "timed_requests": len(latencies_ms),
-    "latency_median_ms": median_ms,
-    "latency_p95_ms": p95_ms,
+    "timed_requests": len(sim_latencies_ms),
+    "latency_median_ms": sim_median_ms,
+    "latency_p95_ms": sim_p95_ms,
+    "login_timed_requests": len(login_latencies_ms),
+    "login_median_ms": login_median_ms,
+    "login_p95_ms": login_p95_ms,
     "cgroup_source": cgroup_source,
     "memory_cgroup_peak_bytes": cgroup_peak_bytes,
     "memory_cgroup_peak_mib": round(cgroup_peak_bytes / (1024**2), 2),
@@ -212,7 +240,9 @@ if summary_path:
             f"| Cold startup to `/ready` | {results['startup_seconds']} s |",
             f"| `POST /api/v1/simulate` median (200 reqs) | {results['latency_median_ms']} ms |",
             f"| `POST /api/v1/simulate` p95 (200 reqs) | {results['latency_p95_ms']} ms |",
-            f"| Peak memory (cgroup `{cgroup_source}`) | {results['memory_cgroup_peak_mib']} MiB |",
+            f"| `POST /api/v1/auth/login` median (20 reqs) | {results['login_median_ms']} ms |",
+            f"| `POST /api/v1/auth/login` p95 (20 reqs) | {results['login_p95_ms']} ms |",
+            f"| Peak memory after logins (cgroup `{cgroup_source}`) | {results['memory_cgroup_peak_mib']} MiB |",
             f"| Memory sample (`docker stats`) | {results['memory_docker_stats_mib']} MiB |",
             f"| Memory measurement ratio | {results['memory_ratio']}x |",
             "",

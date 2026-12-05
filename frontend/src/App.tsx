@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
+import { AuthProvider } from './auth/AuthContext'
+import { RequireAuth } from './auth/RequireAuth'
 import { Layout } from './components/Layout'
 import { LandingPage } from './pages/LandingPage'
 
@@ -13,6 +15,15 @@ const HistoryPage = lazy(() =>
 )
 const ModelPage = lazy(() =>
   import('./pages/ModelPage').then((m) => ({ default: m.ModelPage })),
+)
+const LoginPage = lazy(() =>
+  import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })),
+)
+const RegisterPage = lazy(() =>
+  import('./pages/RegisterPage').then((m) => ({ default: m.RegisterPage })),
+)
+const ActivityPage = lazy(() =>
+  import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })),
 )
 
 const queryClient = new QueryClient({
@@ -38,38 +49,70 @@ function RouteFallback() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route path="/" element={<LandingPage />} />
-            <Route
-              path="/score"
-              element={
-                <Suspense fallback={<RouteFallback />}>
-                  <ScorePage />
-                </Suspense>
-              }
-            />
-            <Route
-              path="/history"
-              element={
-                <Suspense fallback={<RouteFallback />}>
-                  <HistoryPage />
-                </Suspense>
-              }
-            />
-            <Route
-              path="/model"
-              element={
-                <Suspense fallback={<RouteFallback />}>
-                  <ModelPage />
-                </Suspense>
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<Layout />}>
+              <Route path="/" element={<LandingPage />} />
+              <Route
+                path="/login"
+                element={
+                  <Suspense fallback={<RouteFallback />}>
+                    <LoginPage />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="/register"
+                element={
+                  <Suspense fallback={<RouteFallback />}>
+                    <RegisterPage />
+                  </Suspense>
+                }
+              />
+              <Route
+                path="/score"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <ScorePage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/history"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <HistoryPage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/activity"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <ActivityPage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/model"
+                element={
+                  <Suspense fallback={<RouteFallback />}>
+                    <ModelPage />
+                  </Suspense>
+                }
+              />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
     </QueryClientProvider>
   )
 }

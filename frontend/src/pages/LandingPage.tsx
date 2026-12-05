@@ -111,7 +111,7 @@ export function LandingPage() {
         <p className="hero-sub">
           Inspect how mechanical power, thermal gradient, and tool wear combine in a locked
           LightGBM model trained with strict time-ordered splits and a single locked test
-          evaluation.
+          evaluation. The simulator needs no account; a free demo account lets you save runs.
         </p>
 
         <div className="hero-actions">

@@ -2,16 +2,42 @@ import io
 import json
 import logging
 import math
+import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import jwt
 import pytest
+from argon2 import PasswordHasher, Type
 from fastapi.testclient import TestClient
 
 from mw_api.config import Settings, normalize_database_url
 from mw_api.logging_config import JsonFormatter
 from mw_api.main import create_app
+from mw_api.security import (
+    ARGON2_MEMORY_COST_KIB,
+    ARGON2_PARALLELISM,
+    ARGON2_TIME_COST,
+    WEAK_PASSWORDS,
+    AuthenticationError,
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    verify_password,
+)
 
 pytestmark = pytest.mark.unit
+TEST_JWT_SECRET = "unit-test-jwt-secret-at-least-32-bytes-long!"
+
+
+def _unit_settings(**overrides: object) -> Settings:
+    kwargs: dict[str, object] = {
+        "database_url": None,
+        "jwt_secret": TEST_JWT_SECRET,
+        "_env_file": None,
+    }
+    kwargs.update(overrides)
+    return Settings(**kwargs)  # type: ignore[arg-type]
 
 
 def _sample_payload(**overrides: object) -> dict[str, object]:
@@ -42,16 +68,71 @@ def test_normalize_database_url() -> None:
     )
 
 
+def test_missing_or_short_jwt_secret_refuses_startup() -> None:
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        create_app(Settings(database_url=None, jwt_secret=None, _env_file=None))
+
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        create_app(Settings(database_url=None, jwt_secret="too-short-secret", _env_file=None))
+
+
+def test_argon2id_hash_parameters_and_jwt_validation() -> None:
+    hashed = hash_password("correct-battery-horse-staple")
+    assert hashed.startswith(
+        f"$argon2id$v=19$m={ARGON2_MEMORY_COST_KIB},t={ARGON2_TIME_COST},p={ARGON2_PARALLELISM}$"
+    )
+    ok, needs_rehash = verify_password("correct-battery-horse-staple", hashed)
+    assert ok is True
+    assert needs_rehash is False
+
+    # Parameter mismatch triggers needs_rehash=True while still verifying via hash params.
+    older_ph = PasswordHasher(time_cost=1, memory_cost=8192, parallelism=1, type=Type.ID)
+    old_hash = older_ph.hash("correct-battery-horse-staple")
+    ok_old, needs_rehash_old = verify_password("correct-battery-horse-staple", old_hash)
+    assert ok_old is True
+    assert needs_rehash_old is True
+
+    assert len(WEAK_PASSWORDS) >= 95
+
+    uid = uuid.uuid4()
+    token, expires_in = create_access_token(uid, TEST_JWT_SECRET, 30)
+    assert expires_in == 1800
+    assert decode_access_token(token, TEST_JWT_SECRET) == uid
+
+    # Expired token fails.
+    expired, _ = create_access_token(
+        uid,
+        TEST_JWT_SECRET,
+        1,
+        now=datetime.now(UTC) - timedelta(minutes=5),
+    )
+    with pytest.raises(AuthenticationError):
+        decode_access_token(expired, TEST_JWT_SECRET)
+
+    # Wrong secret fails.
+    with pytest.raises(AuthenticationError):
+        decode_access_token(token, "different-secret-at-least-32-bytes-long!!")
+
+    # alg=none fails.
+    none_tok = jwt.encode(
+        {"sub": str(uid), "exp": int((datetime.now(UTC) + timedelta(minutes=10)).timestamp())},
+        None,
+        algorithm="none",
+    )
+    with pytest.raises(AuthenticationError):
+        decode_access_token(none_tok, TEST_JWT_SECRET)
+
+
 def test_cors_origins_parsing() -> None:
-    s1 = Settings(database_url=None, cors_origins="https://a.com, https://b.com")
+    s1 = Settings(database_url=None, cors_origins="https://a.com, https://b.com", _env_file=None)
     assert s1.get_cors_origins() == ["https://a.com", "https://b.com"]
 
-    s2 = Settings(database_url=None, cors_origins='["http://localhost:5173"]')
+    s2 = Settings(database_url=None, cors_origins='["http://localhost:5173"]', _env_file=None)
     assert s2.get_cors_origins() == ["http://localhost:5173"]
 
 
 def test_model_endpoint_returns_manifest_metrics_and_caveat() -> None:
-    client = TestClient(create_app(Settings(database_url=None)))
+    client = TestClient(create_app(_unit_settings()))
     resp = client.get("/api/v1/model")
     assert resp.status_code == 200
     data = resp.json()
@@ -87,45 +168,51 @@ def test_malformed_manifest_raises_at_startup(tmp_path: Path) -> None:
     bad_manifest.write_text(json.dumps(manifest), encoding="utf-8")
 
     with pytest.raises(ValueError, match="failed strict CI regex parsing"):
-        create_app(Settings(database_url=None, manifest_path=bad_manifest))
+        create_app(_unit_settings(manifest_path=bad_manifest))
 
 
-def test_cors_allows_vite_dev_origins() -> None:
-    app = create_app(Settings(database_url=None))
+def test_cors_allows_vite_dev_origins_and_authorization_without_credentials() -> None:
+    app = create_app(_unit_settings())
     client = TestClient(app)
     for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
         resp = client.options(
-            "/api/v1/model",
+            "/api/v1/predict",
             headers={
                 "Origin": origin,
-                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Authorization, Content-Type",
             },
         )
         assert resp.status_code == 200
         assert resp.headers.get("access-control-allow-origin") == origin
+        assert "authorization" in (resp.headers.get("access-control-allow-headers") or "").lower()
+        assert resp.headers.get("access-control-allow-credentials") != "true"
 
 
-def test_predict_422_and_db_down_503() -> None:
-    bad_db_settings = Settings(
+def test_predict_requires_auth_and_db_down_503() -> None:
+    bad_db_settings = _unit_settings(
         database_url="postgresql+psycopg://postgres:postgres@127.0.0.1:59999/unavailable",
         db_connect_timeout=1,
         db_retry_attempts=2,
     )
     client = TestClient(create_app(bad_db_settings))
 
-    # Validation errors return 422 consistent envelope without touching DB.
-    bad_resp = client.post("/api/v1/predict", json=_sample_payload(type="Z"))
-    assert bad_resp.status_code == 422
-    bad_body = bad_resp.json()
-    assert bad_body["error"]["code"] == "validation_error"
-    assert bad_body["error"]["request_id"]
+    # Missing token returns 401 without touching DB.
+    unauth_resp = client.post("/api/v1/predict", json=_sample_payload())
+    assert unauth_resp.status_code == 401
+    assert unauth_resp.json()["error"]["code"] == "unauthorized"
 
-    # DB unreachable returns friendly 503 JSON on /ready and /api/v1/predict.
+    # DB unreachable with valid token returns friendly 503 JSON on /ready and /api/v1/predict.
     ready_resp = client.get("/ready")
     assert ready_resp.status_code == 503
     assert ready_resp.json()["error"]["code"] == "service_unavailable"
 
-    pred_resp = client.post("/api/v1/predict", json=_sample_payload())
+    token, _ = create_access_token(uuid.uuid4(), TEST_JWT_SECRET, 30)
+    pred_resp = client.post(
+        "/api/v1/predict",
+        json=_sample_payload(),
+        headers={"Authorization": f"Bearer {token}"},
+    )
     assert pred_resp.status_code == 503
     pred_body = pred_resp.json()
     assert pred_body["error"]["code"] in {"service_unavailable", "database_unavailable"}
@@ -133,7 +220,7 @@ def test_predict_422_and_db_down_503() -> None:
 
 
 def test_rate_limiting_429_and_structured_json_logs() -> None:
-    app = create_app(Settings(database_url=None, rate_limit="2/minute"))
+    app = create_app(_unit_settings(rate_limit="2/minute"))
     stream = io.StringIO()
     logger = logging.getLogger("mw_api")
     orig_handlers = logger.handlers[:]
@@ -175,14 +262,12 @@ def test_rate_limiting_429_and_structured_json_logs() -> None:
 
 
 def test_simulate_derived_features_rejects_machine_id_and_rate_limits() -> None:
-    app = create_app(Settings(database_url=None, simulate_rate_limit="2/minute", rate_limit="60/minute"))
+    app = create_app(_unit_settings(simulate_rate_limit="2/minute", rate_limit="60/minute"))
     client = TestClient(app)
 
-    # Extra field machine_id is rejected on /simulate.
     bad_resp = client.post("/api/v1/simulate", json=_sample_payload(machine_id=1))
     assert bad_resp.status_code == 422
 
-    # Valid simulate works with no DB and computes exact physics derived features.
     payload = _sample_payload(
         air_temperature_k=300.0,
         process_temperature_k=310.5,
@@ -204,7 +289,7 @@ def test_simulate_derived_features_rejects_machine_id_and_rate_limits() -> None:
 
 
 def test_health_logs_at_debug_while_other_requests_log_at_info() -> None:
-    app = create_app(Settings(database_url=None))
+    app = create_app(_unit_settings())
     stream = io.StringIO()
     logger = logging.getLogger("mw_api")
     orig_handlers = logger.handlers[:]
@@ -259,7 +344,7 @@ def test_health_logs_at_debug_while_other_requests_log_at_info() -> None:
 
 
 def test_root_route_get_head_and_excluded_from_openapi() -> None:
-    app = create_app(Settings(database_url=None))
+    app = create_app(_unit_settings())
     client = TestClient(app)
 
     expected = {

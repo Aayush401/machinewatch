@@ -6,9 +6,80 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from mw_api.security import normalize_username, validate_password_policy
 from mw_ml.schema import DerivedFeatures, RunInput
+
+
+class RegisterRequest(BaseModel):
+    """User registration payload (username normalized lowercase + password policy)."""
+
+    username: str
+    password: str = Field(..., repr=False)
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username(cls, value: str) -> str:
+        return normalize_username(value)
+
+    @model_validator(mode="after")
+    def _validate_password(self) -> RegisterRequest:
+        validate_password_policy(self.password, self.username)
+        return self
+
+
+class LoginRequest(BaseModel):
+    """User login payload (username normalized lowercase)."""
+
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=256, repr=False)
+
+    @field_validator("username")
+    @classmethod
+    def _normalize_login_username(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class UserResponse(BaseModel):
+    """Public user profile representation (never exposes password hash)."""
+
+    id: uuid.UUID
+    username: str
+    role: Literal["user", "admin"]
+    is_active: bool
+    created_at: datetime
+    last_login_at: datetime | None
+
+
+class TokenResponse(BaseModel):
+    """Bearer JWT response paired with the authenticated user profile."""
+
+    access_token: str = Field(..., repr=False)
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserResponse
+
+
+class AuditEntryResponse(BaseModel):
+    """Sanitized user-owned audit log entry."""
+
+    id: int
+    user_id: uuid.UUID | None
+    action: str
+    entity_type: str | None
+    entity_id: str | None
+    details: dict[str, Any]
+    created_at: datetime
+
+
+class AuditPageResponse(BaseModel):
+    """Paginated response of audit log entries."""
+
+    total: int
+    limit: int
+    offset: int
+    items: list[AuditEntryResponse]
 
 
 class PredictRequest(RunInput):
@@ -33,6 +104,7 @@ class PredictionResponse(BaseModel):
     model_version_id: int
     model_version: str | None = None
     machine_id: int | None
+    user_id: uuid.UUID | None = None
     type: Literal["L", "M", "H"]
     air_temperature_k: float
     process_temperature_k: float

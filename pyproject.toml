@@ -23,6 +23,8 @@ backend = [
     "psycopg[binary]==3.3.9",
     "pydantic-settings==2.16.4",
     "slowapi==0.1.10",
+    "PyJWT==2.15.1",
+    "argon2-cffi==25.1.0",
 ]
 inference = [
     "scikit-learn==1.9.1",

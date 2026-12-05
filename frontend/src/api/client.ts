@@ -1,5 +1,6 @@
 import type {
   ApiErrorEnvelope,
+  AuditPageResponse,
   MachineListResponse,
   ModelMetadataResponse,
   PredictionPageResponse,
@@ -9,6 +10,8 @@ import type {
   RiskBand,
   SimulatePayload,
   SimulateResponse,
+  TokenResponse,
+  UserProfile,
 } from '../types/api'
 
 const RAW_BASE_URL = (import.meta.env.VITE_API_URL ?? '').trim()
@@ -18,6 +21,17 @@ const API_BASE_URL = RAW_BASE_URL.endsWith('/')
 
 const DEFAULT_TIMEOUT_MS = 15000
 const READY_TIMEOUT_MS = 8000
+
+let authTokenProvider: () => string | null = () => null
+let unauthorizedHandler: (() => void) | null = null
+
+export function configureApiAuth(
+  getToken: () => string | null,
+  onUnauthorized: () => void,
+): void {
+  authTokenProvider = getToken
+  unauthorizedHandler = onUnauthorized
+}
 
 export class ApiClientError extends Error {
   status: number
@@ -61,7 +75,12 @@ function extractFieldErrors(envelope: ApiErrorEnvelope | null): Record<string, s
 
 function friendlyMessageForStatus(status: number, serverMessage?: string): string {
   if (status === 429) {
-    return 'Too many requests, wait a minute'
+    if (serverMessage && serverMessage.toLowerCase().includes('locked')) {
+      return serverMessage
+    }
+    return serverMessage && serverMessage.toLowerCase().includes('failed login')
+      ? serverMessage
+      : 'Too many requests, wait a minute and try again.'
   }
   if (status === 503) {
     return 'Database waking up, retry'
@@ -74,10 +93,17 @@ function friendlyMessageForStatus(status: number, serverMessage?: string): strin
 
 interface RequestOptions extends RequestInit {
   timeoutMs?: number
+  skipAuth?: boolean
 }
 
 export async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: externalSignal, headers, ...rest } = options
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal: externalSignal,
+    skipAuth = false,
+    headers,
+    ...rest
+  } = options
 
   const controller = new AbortController()
   let timedOut = false
@@ -97,6 +123,8 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     }
   }
 
+  const token = skipAuth ? null : authTokenProvider()
+
   try {
     const response = await fetch(buildUrl(path), {
       ...rest,
@@ -104,6 +132,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
       headers: {
         Accept: 'application/json',
         ...(rest.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
     })
@@ -114,6 +143,9 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
         envelope = (await response.json()) as ApiErrorEnvelope
       } catch {
         envelope = null
+      }
+      if (response.status === 401 && !skipAuth && token && unauthorizedHandler) {
+        unauthorizedHandler()
       }
       const code = envelope?.error?.code ?? `http_${response.status}`
       const message = friendlyMessageForStatus(response.status, envelope?.error?.message)
@@ -143,15 +175,41 @@ export function checkReady(signal?: AbortSignal): Promise<ReadyResponse> {
     method: 'GET',
     timeoutMs: READY_TIMEOUT_MS,
     signal,
+    skipAuth: true,
   })
 }
 
 export function fetchModelMetadata(): Promise<ModelMetadataResponse> {
-  return apiFetch<ModelMetadataResponse>('/api/v1/model', { method: 'GET' })
+  return apiFetch<ModelMetadataResponse>('/api/v1/model', { method: 'GET', skipAuth: true })
 }
 
 export function fetchMachines(): Promise<MachineListResponse> {
-  return apiFetch<MachineListResponse>('/api/v1/machines', { method: 'GET' })
+  return apiFetch<MachineListResponse>('/api/v1/machines', { method: 'GET', skipAuth: true })
+}
+
+export function postRegister(username: string, password: string): Promise<TokenResponse> {
+  return apiFetch<TokenResponse>('/api/v1/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+    skipAuth: true,
+  })
+}
+
+export function postLogin(username: string, password: string): Promise<TokenResponse> {
+  return apiFetch<TokenResponse>('/api/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+    skipAuth: true,
+  })
+}
+
+export function fetchMe(): Promise<UserProfile> {
+  return apiFetch<UserProfile>('/api/v1/auth/me', { method: 'GET' })
+}
+
+export function fetchMyAudit(limit: number, offset: number): Promise<AuditPageResponse> {
+  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  return apiFetch<AuditPageResponse>(`/api/v1/me/audit?${search.toString()}`, { method: 'GET' })
 }
 
 export interface PredictionQueryParams {
@@ -195,5 +253,6 @@ export function postSimulation(
     method: 'POST',
     body: JSON.stringify(payload),
     signal,
+    skipAuth: true,
   })
 }

@@ -17,6 +17,7 @@ from mw_api.config import Settings
 from mw_api.main import create_app
 
 pytestmark = pytest.mark.unit
+TEST_JWT_SECRET = "runtime-dep-test-jwt-secret-at-least-32-bytes"
 
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN_RUNTIME_MODULES = {
@@ -79,7 +80,7 @@ sys.meta_path.insert(0, _Blocker())
 from mw_api.config import Settings
 from mw_api.main import create_app
 
-app = create_app(Settings(database_url=None))
+app = create_app(Settings(database_url=None, jwt_secret='runtime-dep-test-jwt-secret-at-least-32-bytes'))
 
 async def call_asgi(method, path, body=b''):
     status_holder = {}
@@ -147,15 +148,18 @@ asyncio.run(main())
 
 def test_rate_limit_disabled_for_bench_setting() -> None:
     """RATE_LIMIT_DISABLED_FOR_BENCH=True disables limiter for CI bench while keeping prod defaults intact."""
-    default_cfg = Settings(database_url=None)
+    default_cfg = Settings(database_url=None, _env_file=None)
     assert default_cfg.rate_limit == "60/minute"
     assert default_cfg.predict_rate_limit == "30/minute"
     assert default_cfg.simulate_rate_limit == "120/minute"
+    assert default_cfg.register_rate_limit == "5/hour"
+    assert default_cfg.login_rate_limit == "10/minute"
     assert default_cfg.rate_limit_disabled_for_bench is False
 
     app = create_app(
         Settings(
             database_url=None,
+            jwt_secret=TEST_JWT_SECRET,
             rate_limit="1/minute",
             simulate_rate_limit="1/minute",
             rate_limit_disabled_for_bench=True,
@@ -209,6 +213,9 @@ def test_docker_and_ci_configurations_are_valid() -> None:
     assert "docker image inspect" in bench
     assert "bench-results.json" in bench
     assert "GITHUB_STEP_SUMMARY" in bench
+    assert "/api/v1/auth/register" in bench
+    assert "/api/v1/auth/login" in bench
+    assert "400 * 1024 * 1024" in bench
 
     if importlib.util.find_spec("yaml") is not None:
         import yaml
@@ -224,6 +231,7 @@ def test_docker_and_ci_configurations_are_valid() -> None:
         assert "--cpus 0.1" in step_runs
         assert "--memory 512m" in step_runs
         assert "RATE_LIMIT_DISABLED_FOR_BENCH" in step_runs
+        assert "JWT_SECRET" in step_runs
         assert "scripts/bench_docker.sh" in step_runs
     else:
         ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

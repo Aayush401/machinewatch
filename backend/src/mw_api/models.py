@@ -7,15 +7,18 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     MetaData,
     String,
+    Text,
     Uuid,
     func,
     text,
@@ -36,6 +39,88 @@ class Base(DeclarativeBase):
     """Base declarative class carrying consistent Alembic/Postgres constraint naming."""
 
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class User(Base):
+    """Registered user account (username + Argon2id hash, no email)."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("username ~ '^[a-z0-9_.-]{3,32}$'", name="username_format"),
+        CheckConstraint("role IN ('user', 'admin')", name="role_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    username: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="user",
+        server_default=text("'user'"),
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    predictions: Mapped[list[Prediction]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    audit_entries: Mapped[list[AuditLog]] = relationship(back_populates="user")
+
+
+class AuditLog(Base):
+    """Security and activity audit trail scoped to users and actions."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('user.register', 'auth.login.success', 'auth.login.failure', 'prediction.create')",
+            name="action_valid",
+        ),
+        Index("ix_audit_log_user_created_desc", "user_id", text("created_at DESC")),
+        Index("ix_audit_log_action_created_desc", "action", text("created_at DESC")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    user: Mapped[User | None] = relationship(back_populates="audit_entries")
 
 
 class ModelVersion(Base):
@@ -129,6 +214,7 @@ class Prediction(Base):
         ),
         Index("ix_predictions_created_at_desc", text("created_at DESC")),
         Index("ix_predictions_machine_created_desc", "machine_id", text("created_at DESC")),
+        Index("ix_predictions_user_created_desc", "user_id", text("created_at DESC")),
         Index(
             "ix_predictions_alert_true",
             "alert",
@@ -157,6 +243,11 @@ class Prediction(Base):
         ForeignKey("machines.id"),
         nullable=True,
     )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+    )
     type: Mapped[str] = mapped_column(String(1), nullable=False)
     air_temperature_k: Mapped[float] = mapped_column(Float, nullable=False)
     process_temperature_k: Mapped[float] = mapped_column(Float, nullable=False)
@@ -176,3 +267,4 @@ class Prediction(Base):
 
     model_version_rel: Mapped[ModelVersion] = relationship(back_populates="predictions")
     machine: Mapped[Machine | None] = relationship(back_populates="predictions")
+    user: Mapped[User | None] = relationship(back_populates="predictions")

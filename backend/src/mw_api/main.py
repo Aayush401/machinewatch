@@ -9,11 +9,11 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -22,17 +22,22 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from sqlalchemy import Engine, func, select
+from sqlalchemy.exc import IntegrityError as SAIntegrityError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from mw_api.auth_limits import LoginLockoutTracker
 from mw_api.config import Settings
 from mw_api.db import connect_with_retry, create_db_engine, create_session_factory
 from mw_api.logging_config import configure_logging, request_id_ctx
-from mw_api.models import Machine, ModelVersion, Prediction
+from mw_api.models import AuditLog, Machine, ModelVersion, Prediction, User
 from mw_api.schemas import (
+    AuditEntryResponse,
+    AuditPageResponse,
     ErrorBody,
     ErrorResponse,
+    LoginRequest,
     MachineListResponse,
     MachineResponse,
     MetricWithCI,
@@ -41,8 +46,19 @@ from mw_api.schemas import (
     PredictionPageResponse,
     PredictionResponse,
     PredictRequest,
+    RegisterRequest,
     SimulateResponse,
+    TokenResponse,
+    UserResponse,
     ValidationThresholdEntry,
+)
+from mw_api.security import (
+    AuthenticationError,
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    run_dummy_verify,
+    verify_password,
 )
 from mw_ml.features import build_model_input_frame
 from mw_ml.inference import IntegrityError as ModelIntegrityError
@@ -63,12 +79,29 @@ class ServiceUnavailableError(RuntimeError):
     """Raised when DB or model readiness dependency is unavailable."""
 
 
+class AuthUnauthorizedError(RuntimeError):
+    """Raised when credentials or bearer JWT authentication fails."""
+
+
+class ConflictError(RuntimeError):
+    """Raised when a resource violates uniqueness (e.g. duplicate username)."""
+
+
+class LockoutError(RuntimeError):
+    """Raised when per-username login lockout is active."""
+
+    def __init__(self, message: str, *, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 def _error_response(
     *,
     status_code: int,
     code: str,
     message: str,
     details: Any | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     body = ErrorResponse(
         error=ErrorBody(
@@ -78,7 +111,11 @@ def _error_response(
             details=details,
         )
     )
-    return JSONResponse(status_code=status_code, content=body.model_dump(exclude_none=True))
+    return JSONResponse(
+        status_code=status_code,
+        content=body.model_dump(exclude_none=True),
+        headers=headers,
+    )
 
 
 _TEST_SET_LINE_RE = re.compile(
@@ -236,6 +273,7 @@ def _prediction_to_response(
         model_version_id=row.model_version_id,
         model_version=model_version,
         machine_id=row.machine_id,
+        user_id=row.user_id,
         type=row.type,  # type: ignore[arg-type]
         air_temperature_k=row.air_temperature_k,
         process_temperature_k=row.process_temperature_k,
@@ -251,10 +289,68 @@ def _prediction_to_response(
     )
 
 
+def _user_to_response(user: User) -> UserResponse:
+    return UserResponse(
+        id=user.id,
+        username=user.username,
+        role=user.role,  # type: ignore[arg-type]
+        is_active=user.is_active,
+        created_at=user.created_at,
+        last_login_at=user.last_login_at,
+    )
+
+
+def _audit_to_response(entry: AuditLog) -> AuditEntryResponse:
+    return AuditEntryResponse(
+        id=entry.id,
+        user_id=entry.user_id,
+        action=entry.action,
+        entity_type=entry.entity_type,
+        entity_id=entry.entity_id,
+        details=dict(entry.details or {}),
+        created_at=entry.created_at,
+    )
+
+
+def _extract_bearer_token(request: Request) -> str:
+    auth_header = request.headers.get("Authorization", "")
+    scheme, _, token = auth_header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise AuthUnauthorizedError("Missing or invalid Bearer token.")
+    return token.strip()
+
+
+def require_current_user(request: Request) -> User:
+    """Validate Bearer JWT and return the active DB user for protected endpoints."""
+    cfg: Settings = request.app.state.settings
+    secret = cfg.require_jwt_secret()
+    token = _extract_bearer_token(request)
+    try:
+        user_id = decode_access_token(token, secret)
+    except AuthenticationError as exc:
+        raise AuthUnauthorizedError("Invalid or expired authentication token.") from exc
+
+    engine, session_factory = _require_db_session_factory(request.app)
+    try:
+        connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+        with session_factory() as session:
+            user = session.scalar(select(User).where(User.id == user_id))
+            if user is None or not user.is_active:
+                raise AuthUnauthorizedError("Invalid or expired authentication token.")
+            session.expunge(user)
+            return user
+    except AuthUnauthorizedError:
+        raise
+    except SQLAlchemyError as exc:
+        LOGGER.warning("auth_db_lookup_failed")
+        raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the MachineWatch FastAPI application."""
     cfg = settings or Settings()
     configure_logging(cfg.log_level)
+    jwt_secret = cfg.require_jwt_secret()
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
@@ -282,6 +378,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = cfg
+    app.state.lockout = LoginLockoutTracker()
     manifest, summary, predictor, model_err = _load_manifest_and_predictor(cfg)
     app.state.manifest = manifest
     app.state.model_summary = summary
@@ -311,7 +408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=cfg.get_cors_origins(),
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["*"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
 
     @app.middleware("http")
@@ -364,13 +461,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             details=safe_errors,
         )
 
+    @app.exception_handler(AuthUnauthorizedError)
+    async def auth_unauthorized_handler(
+        _request: Request,
+        exc: AuthUnauthorizedError,
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="unauthorized",
+            message=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    @app.exception_handler(ConflictError)
+    async def conflict_handler(
+        _request: Request,
+        exc: ConflictError,
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=status.HTTP_409_CONFLICT,
+            code="conflict",
+            message=str(exc),
+        )
+
+    @app.exception_handler(LockoutError)
+    async def lockout_handler(
+        _request: Request,
+        exc: LockoutError,
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="rate_limit_exceeded",
+            message=str(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        )
+
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(
         _request: Request,
         exc: StarletteHTTPException,
     ) -> JSONResponse:
         code_map = {
+            401: "unauthorized",
             404: "not_found",
+            409: "conflict",
             422: "validation_error",
             429: "rate_limit_exceeded",
             503: "service_unavailable",
@@ -390,6 +524,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             code="rate_limit_exceeded",
             message=f"Rate limit exceeded: {exc.detail}",
+            headers={"Retry-After": "60"},
         )
 
     @app.exception_handler(ServiceUnavailableError)
@@ -487,6 +622,208 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "database": "ok",
         }
 
+    @app.post(
+        "/api/v1/auth/register",
+        response_model=TokenResponse,
+        status_code=status.HTTP_201_CREATED,
+        summary="Register account",
+        description="Create a username/password account hashed with Argon2id and return a Bearer JWT.",
+        tags=["Auth"],
+    )
+    @limiter.limit(cfg.register_rate_limit)
+    def register(request: Request, payload: RegisterRequest) -> TokenResponse:
+        """Create a new user, record user.register audit log, and issue a JWT."""
+        _ = request
+        engine, session_factory = _require_db_session_factory(app)
+        password_hash = hash_password(payload.password)
+
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                user = User(
+                    id=uuid.uuid4(),
+                    username=payload.username,
+                    password_hash=password_hash,
+                    role="user",
+                    is_active=True,
+                )
+                session.add(user)
+                try:
+                    session.flush()
+                except SAIntegrityError as exc:
+                    session.rollback()
+                    raise ConflictError("Username not available.") from exc
+
+                session.add(
+                    AuditLog(
+                        user_id=user.id,
+                        action="user.register",
+                        entity_type="user",
+                        entity_id=str(user.id),
+                        details={"username": user.username},
+                    )
+                )
+                session.commit()
+                session.refresh(user)
+                token, expires_in = create_access_token(
+                    user.id,
+                    jwt_secret,
+                    cfg.access_token_minutes,
+                )
+                return TokenResponse(
+                    access_token=token,
+                    expires_in=expires_in,
+                    user=_user_to_response(user),
+                )
+        except ConflictError:
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("register_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+    @app.post(
+        "/api/v1/auth/login",
+        response_model=TokenResponse,
+        summary="Authenticate user",
+        description="Verify username and Argon2id password with constant-time dummy fallback and issue a Bearer JWT.",
+        tags=["Auth"],
+    )
+    @limiter.limit(cfg.login_rate_limit)
+    def login(request: Request, payload: LoginRequest) -> TokenResponse:
+        """Authenticate user, enforce per-username lockout, write audit row, and issue JWT."""
+        lockout: LoginLockoutTracker = request.app.state.lockout
+        if not cfg.rate_limit_disabled_for_bench:
+            retry_after = lockout.check_locked(payload.username)
+            if retry_after is not None:
+                raise LockoutError(
+                    "Too many failed login attempts. Try again later.",
+                    retry_after=retry_after,
+                )
+
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                user = session.scalar(select(User).where(User.username == payload.username))
+                if user is None or not user.is_active:
+                    run_dummy_verify(payload.password)
+                    if not cfg.rate_limit_disabled_for_bench:
+                        lockout.record_failure(payload.username)
+                    session.add(
+                        AuditLog(
+                            user_id=user.id if user is not None else None,
+                            action="auth.login.failure",
+                            entity_type="user",
+                            entity_id=str(user.id) if user is not None else None,
+                            details={"reason": "bad_credentials"},
+                        )
+                    )
+                    session.commit()
+                    raise AuthUnauthorizedError("Invalid username or password.")
+
+                valid, needs_rehash = verify_password(payload.password, user.password_hash)
+                if not valid:
+                    if not cfg.rate_limit_disabled_for_bench:
+                        lockout.record_failure(payload.username)
+                    session.add(
+                        AuditLog(
+                            user_id=user.id,
+                            action="auth.login.failure",
+                            entity_type="user",
+                            entity_id=str(user.id),
+                            details={"reason": "bad_credentials"},
+                        )
+                    )
+                    session.commit()
+                    raise AuthUnauthorizedError("Invalid username or password.")
+
+                lockout.clear(payload.username)
+                if needs_rehash:
+                    user.password_hash = hash_password(payload.password)
+                user.last_login_at = datetime.now(UTC)
+                session.add(
+                    AuditLog(
+                        user_id=user.id,
+                        action="auth.login.success",
+                        entity_type="user",
+                        entity_id=str(user.id),
+                        details={},
+                    )
+                )
+                session.commit()
+                session.refresh(user)
+                token, expires_in = create_access_token(
+                    user.id,
+                    jwt_secret,
+                    cfg.access_token_minutes,
+                )
+                return TokenResponse(
+                    access_token=token,
+                    expires_in=expires_in,
+                    user=_user_to_response(user),
+                )
+        except (AuthUnauthorizedError, LockoutError):
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("login_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+    @app.get(
+        "/api/v1/auth/me",
+        response_model=UserResponse,
+        summary="Current user profile",
+        description="Return the authenticated user's profile.",
+        tags=["Auth"],
+    )
+    def get_me(current_user: Annotated[User, Depends(require_current_user)]) -> UserResponse:
+        """Return authenticated user profile."""
+        return _user_to_response(current_user)
+
+    @app.get(
+        "/api/v1/me/audit",
+        response_model=AuditPageResponse,
+        summary="List own audit activity",
+        description="Paginated security and prediction activity for the signed-in user only.",
+        tags=["Auth"],
+    )
+    def list_my_audit(
+        request: Request,
+        current_user: Annotated[User, Depends(require_current_user)],
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> AuditPageResponse:
+        """Return caller's own audit log entries newest first."""
+        _ = request
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                total = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(AuditLog)
+                        .where(AuditLog.user_id == current_user.id)
+                    )
+                    or 0
+                )
+                rows = session.scalars(
+                    select(AuditLog)
+                    .where(AuditLog.user_id == current_user.id)
+                    .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+                    .limit(limit)
+                    .offset(offset)
+                ).all()
+        except SQLAlchemyError as exc:
+            LOGGER.warning("audit_list_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+        return AuditPageResponse(
+            total=total,
+            limit=limit,
+            offset=offset,
+            items=[_audit_to_response(row) for row in rows],
+        )
+
     @app.get(
         "/api/v1/model",
         response_model=ModelMetadataResponse,
@@ -523,12 +860,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "/api/v1/predict",
         response_model=PredictionResponse,
         summary="Run single prediction",
-        description="Validate sensor telemetry, score failure probability using the startup-loaded model, and persist to Postgres.",
+        description="Validate sensor telemetry, score failure probability, persist to Postgres for the signed-in user, and record an audit event.",
         tags=["Predictions"],
     )
     @limiter.limit(cfg.predict_rate_limit)
-    def predict(request: Request, payload: PredictRequest) -> PredictionResponse:
-        """Score one telemetry run, persist prediction to Postgres, and return result."""
+    def predict(
+        request: Request,
+        payload: PredictRequest,
+        current_user: Annotated[User, Depends(require_current_user)],
+    ) -> PredictionResponse:
+        """Score one telemetry run, persist prediction for current_user, and return result."""
         _ = request
         predictor_obj: Predictor | None = getattr(app.state, "predictor", None)
         if predictor_obj is None:
@@ -565,6 +906,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 record = Prediction(
                     model_version_id=active_model.id,
                     machine_id=payload.machine_id,
+                    user_id=current_user.id,
                     type=run_input.type,
                     air_temperature_k=run_input.air_temperature_k,
                     process_temperature_k=run_input.process_temperature_k,
@@ -578,6 +920,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     warnings=pred.warnings,
                 )
                 session.add(record)
+                session.flush()
+                session.add(
+                    AuditLog(
+                        user_id=current_user.id,
+                        action="prediction.create",
+                        entity_type="prediction",
+                        entity_id=str(record.id),
+                        details={
+                            "alert": record.alert,
+                            "risk_band": record.risk_band,
+                            "machine_id": record.machine_id,
+                        },
+                    )
+                )
                 session.commit()
                 session.refresh(record)
                 return _prediction_to_response(
@@ -621,12 +977,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get(
         "/api/v1/predictions",
         response_model=PredictionPageResponse,
-        summary="List stored predictions",
-        description="Paginated prediction history ordered newest-first with alert, risk_band, machine_id, and date filters.",
+        summary="List caller predictions",
+        description="Paginated prediction history for the signed-in user ordered newest-first (excludes other users and legacy NULL rows).",
         tags=["Predictions"],
     )
     def list_predictions(
         request: Request,
+        current_user: Annotated[User, Depends(require_current_user)],
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         offset: Annotated[int, Query(ge=0)] = 0,
         alert: bool | None = None,
@@ -635,11 +992,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         start_date: datetime | None = None,
         end_date: datetime | None = None,
     ) -> PredictionPageResponse:
-        """Query stored predictions with limit/offset pagination and optional filters."""
+        """Query caller's own stored predictions with pagination and optional filters."""
         _ = request
         engine, session_factory = _require_db_session_factory(app)
 
-        filters = []
+        filters: list[Any] = [Prediction.user_id == current_user.id]
         if alert is not None:
             filters.append(Prediction.alert.is_(alert))
         if risk_band is not None:
@@ -682,6 +1039,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for row in rows
         ]
         return PredictionPageResponse(total=total, limit=limit, offset=offset, items=items)
+
+    @app.get(
+        "/api/v1/predictions/{prediction_id}",
+        response_model=PredictionResponse,
+        summary="Get own prediction by ID",
+        description="Fetch a single prediction belonging to the signed-in user (returns 404 for unknown, legacy, or other users' IDs).",
+        tags=["Predictions"],
+    )
+    def get_prediction(
+        request: Request,
+        prediction_id: uuid.UUID,
+        current_user: Annotated[User, Depends(require_current_user)],
+    ) -> PredictionResponse:
+        """Fetch one prediction owned by current_user; returns 404 if missing or unowned."""
+        _ = request
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                row = session.scalar(
+                    select(Prediction).where(
+                        Prediction.id == prediction_id,
+                        Prediction.user_id == current_user.id,
+                    )
+                )
+                if row is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Prediction not found.",
+                    )
+                model_ver = session.scalar(
+                    select(ModelVersion.version).where(ModelVersion.id == row.model_version_id)
+                )
+                return _prediction_to_response(row, model_version=model_ver)
+        except HTTPException:
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("get_prediction_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
 
     @app.get(
         "/api/v1/machines",

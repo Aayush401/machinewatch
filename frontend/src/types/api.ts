@@ -72,6 +72,39 @@ export interface MachineRecord {
   created_at: string
 }
 
+export interface UserProfile {
+  id: string
+  username: string
+  role: 'user' | 'admin'
+  is_active: boolean
+  created_at: string
+  last_login_at: string | null
+}
+
+export interface TokenResponse {
+  access_token: string
+  token_type: 'bearer'
+  expires_in: number
+  user: UserProfile
+}
+
+export interface AuditEntry {
+  id: number
+  user_id: string | null
+  action: string
+  entity_type: string | null
+  entity_id: string | null
+  details: Record<string, unknown>
+  created_at: string
+}
+
+export interface AuditPageResponse {
+  total: number
+  limit: number
+  offset: number
+  items: AuditEntry[]
+}
+
 export interface MachineListResponse {
   total: number
   items: MachineRecord[]

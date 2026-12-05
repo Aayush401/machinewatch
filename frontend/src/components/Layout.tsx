@@ -1,7 +1,19 @@
-import { Activity, Menu, Monitor, Moon, Sun, X } from 'lucide-react'
+import {
+  Activity,
+  ChevronDown,
+  History,
+  LogOut,
+  Menu,
+  Monitor,
+  Moon,
+  Sun,
+  User,
+  X,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
+import { useAuth } from '../auth/useAuth'
 import { useBackendReadiness } from '../hooks/useBackendReadiness'
 import { useTheme, type ThemePreference } from '../hooks/useTheme'
 import { ColdStartBanner } from './ColdStartBanner'
@@ -22,16 +34,54 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
 export function Layout() {
   const { preference, setPreference } = useTheme()
   const { phase, retryNow } = useBackendReadiness()
+  const { user, isAuthenticated, logout } = useAuth()
+  const navigate = useNavigate()
   const [menuOpenPath, setMenuOpenPath] = useState<string | null>(null)
+  const [userMenuOpenPath, setUserMenuOpenPath] = useState<string | null>(null)
   const location = useLocation()
   const menuOpen = menuOpenPath === location.pathname
+  const userMenuOpen = userMenuOpenPath === location.pathname
   const menuButtonRef = useRef<HTMLButtonElement | null>(null)
   const drawerRef = useRef<HTMLDivElement | null>(null)
+  const userMenuWrapRef = useRef<HTMLDivElement | null>(null)
   const wasMenuOpenRef = useRef(false)
 
   const closeMenu = (): void => setMenuOpenPath(null)
   const toggleMenu = (): void =>
     setMenuOpenPath((prev) => (prev === location.pathname ? null : location.pathname))
+
+  const closeUserMenu = (): void => setUserMenuOpenPath(null)
+  const toggleUserMenu = (): void =>
+    setUserMenuOpenPath((prev) => (prev === location.pathname ? null : location.pathname))
+
+  const handleLogout = (): void => {
+    closeUserMenu()
+    closeMenu()
+    logout()
+    navigate('/')
+  }
+
+  useEffect(() => {
+    if (!userMenuOpen) {
+      return
+    }
+    const onPointerDown = (event: MouseEvent): void => {
+      if (userMenuWrapRef.current && !userMenuWrapRef.current.contains(event.target as Node)) {
+        setUserMenuOpenPath(null)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setUserMenuOpenPath(null)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [userMenuOpen])
 
   useEffect(() => {
     if (!menuOpen) {
@@ -136,7 +186,55 @@ export function Layout() {
             ))}
           </nav>
 
-          <div className="header-actions desktop-only">{renderThemeControl()}</div>
+          <div className="header-actions desktop-only">
+            {renderThemeControl()}
+            {isAuthenticated && user ? (
+              <div className="user-menu-wrap" ref={userMenuWrapRef}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm user-menu-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={userMenuOpen}
+                  onClick={toggleUserMenu}
+                >
+                  <User size={14} aria-hidden="true" />
+                  <span className="mono">{user.username}</span>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+                {userMenuOpen && (
+                  <div className="user-menu-dropdown" role="menu" aria-label="User account menu">
+                    <Link
+                      to="/activity"
+                      role="menuitem"
+                      className="user-menu-item"
+                      onClick={closeUserMenu}
+                    >
+                      <History size={14} aria-hidden="true" />
+                      <span>My activity</span>
+                    </Link>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="user-menu-item"
+                      onClick={handleLogout}
+                    >
+                      <LogOut size={14} aria-hidden="true" />
+                      <span>Log out</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="header-auth">
+                <Link to="/login" className="btn btn-secondary btn-sm">
+                  Log in
+                </Link>
+                <Link to="/register" className="btn btn-primary btn-sm">
+                  Sign up
+                </Link>
+              </div>
+            )}
+          </div>
 
           <button
             ref={menuButtonRef}
@@ -185,6 +283,34 @@ export function Layout() {
                   {item.label}
                 </NavLink>
               ))}
+              {isAuthenticated && user ? (
+                <>
+                  <NavLink
+                    to="/activity"
+                    className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
+                    onClick={closeMenu}
+                  >
+                    My activity ({user.username})
+                  </NavLink>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={handleLogout}
+                  >
+                    <LogOut size={16} aria-hidden="true" />
+                    <span>Log out</span>
+                  </button>
+                </>
+              ) : (
+                <div className="mobile-auth-actions">
+                  <Link to="/login" className="btn btn-secondary" onClick={closeMenu}>
+                    Log in
+                  </Link>
+                  <Link to="/register" className="btn btn-primary" onClick={closeMenu}>
+                    Sign up
+                  </Link>
+                </div>
+              )}
             </nav>
             <div className="mobile-theme-row">{renderThemeControl()}</div>
           </div>

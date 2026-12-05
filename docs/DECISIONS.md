@@ -82,3 +82,13 @@ Record key technical and product decisions here.
   - **Migrations at container start**: `docker/entrypoint.sh` runs `alembic -c backend/alembic.ini upgrade head` before `exec uvicorn ...` (skippable via `RUN_MIGRATIONS=0`) because free-tier hosting lacks a pre-deploy step; migrations are idempotent no-ops when already at head.
   - **Single worker (`--workers 1`)**: Avoids duplicating the LightGBM/scikit-learn/pandas memory footprint under a `512m` cap and keeps in-process `slowapi` rate-limit counters consistent within the single container process. Uses `--proxy-headers --forwarded-allow-ips="*"` strictly because the platform reverse proxy is the sole ingress.
 - **Consequences**: Small, reproducible runtime image with automatic schema parity on boot and predictable memory headroom under low-memory container limits; horizontal scaling beyond one instance would move migrations to a dedicated release job and rate limiting to Redis.
+
+### ADR-010 — Username-Only Argon2id + Short-Lived Bearer JWT Authentication
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: Persisted run history (`predictions`) previously had no user ownership, causing public shared history across visitors. Adding user isolation across separate `workers.dev` and `onrender.com` origins without email infrastructure required a lightweight, stateless-friendly authentication design.
+- **Decision**:
+  - **Password hashing**: Use `argon2-cffi` directly (`OWASP` minimum `m=19456 KiB`, `t=2`, `p=1`) instead of wrapper libraries, with dummy verification for unknown usernames and a bundled ~100-entry weak-password blocklist.
+  - **Bearer JWT without cookies/refresh**: Issue short-lived `HS256` JWTs (`30` minutes default, `sub`/`iat`/`exp`/`jti`) stored in React memory + `sessionStorage` with explicit `Authorization` CORS header and `allow_credentials=False`.
+  - **Ownership & Audit**: Scope `predictions` (`user_id` nullable FK with `ON DELETE CASCADE`; legacy `NULL` rows hidden and `404` on cross-user access) and write sanitized `audit_log` entries (`user.register`, `auth.login.success`, `auth.login.failure`, `prediction.create`) without storing passwords, tokens, hashes, or IPs.
+- **Consequences**: Clean cross-origin authentication without SMTP or cookie-domain complexity, strict per-user data isolation, and predictable memory footprint (< 400 MiB under CI `--cpus 0.1 --memory 512m`); trade-offs (no password reset, XSS readability of `sessionStorage`, single-instance lockouts) are documented in `docs/AUTH_DESIGN.md`.

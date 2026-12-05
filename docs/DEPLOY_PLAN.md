@@ -18,12 +18,16 @@ Never commit or hardcode variable values in the repository; configure them in ea
 | Dashboard | Variable Name | Purpose |
 |---|---|---|
 | Render dashboard | `DATABASE_URL` | Connection string for Neon Postgres (normalized to `postgresql+psycopg://` at startup) |
+| Render dashboard | `JWT_SECRET` | Secret key (>= 32 bytes) used to sign/verify HS256 JWTs (startup refuses without it) |
+| Render dashboard | `ACCESS_TOKEN_MINUTES` | JWT access token lifetime in minutes (default `30`) |
 | Render dashboard | `CORS_ORIGINS` | Allowed frontend origin(s), matching the Cloudflare Workers domain |
 | Render dashboard | `PORT` | Listening port injected by Render (default `8000` locally) |
 | Render dashboard | `RUN_MIGRATIONS` | Optional entrypoint flag (runs `alembic upgrade head` by default; set `0` to skip) |
 | Render dashboard | `RATE_LIMIT` | Optional override for global per-IP rate limit (default `60/minute`) |
 | Render dashboard | `PREDICT_RATE_LIMIT` | Optional override for persisted `POST /api/v1/predict` limit (default `30/minute`) |
 | Render dashboard | `SIMULATE_RATE_LIMIT` | Optional override for ephemeral `POST /api/v1/simulate` limit (default `120/minute`) |
+| Render dashboard | `REGISTER_RATE_LIMIT` | Optional override for `POST /api/v1/auth/register` limit (default `5/hour`) |
+| Render dashboard | `LOGIN_RATE_LIMIT` | Optional override for per-IP `POST /api/v1/auth/login` limit (default `10/minute`) |
 | Render dashboard | `LOG_LEVEL` | Application log level (default `INFO`) |
 | Render dashboard | `DB_CONNECT_TIMEOUT` | Postgres connect timeout in seconds (default `10`) |
 | Render dashboard | `DB_RETRY_ATTEMPTS` | Startup/query connection retry attempts for cold starts (default `3`) |
