@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from mw_ml.schema import RunInput
+from mw_ml.schema import DerivedFeatures, RunInput
 
 
 class PredictRequest(RunInput):
@@ -44,6 +44,19 @@ class PredictionResponse(BaseModel):
     risk_band: Literal["low", "medium", "high"]
     threshold_used: float
     warnings: dict[str, str]
+    derived_features: DerivedFeatures
+
+
+class SimulateResponse(BaseModel):
+    """Ephemeral simulation output without database persistence."""
+
+    failure_probability: float
+    alert: bool
+    risk_band: Literal["low", "medium", "high"]
+    threshold_used: float
+    model_version: str
+    warnings: dict[str, str]
+    derived_features: DerivedFeatures
 
 
 class PredictionPageResponse(BaseModel):

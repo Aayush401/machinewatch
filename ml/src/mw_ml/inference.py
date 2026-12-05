@@ -19,6 +19,7 @@ from sklearn.pipeline import Pipeline
 from mw_ml.features import build_model_input_frame
 from mw_ml.schema import (
     MAX_BATCH_ROWS,
+    DerivedFeatures,
     PredictionResult,
     RunBatch,
     RunInput,
@@ -209,16 +210,26 @@ class Predictor:
 
         raw_df = pd.DataFrame([r.to_training_row() for r in validated_runs])
         features_df = build_model_input_frame(raw_df, feature_set=self.feature_set)
+        physics_df = (
+            features_df
+            if self.feature_set == "PHYSICS"
+            else build_model_input_frame(raw_df, feature_set="PHYSICS")
+        )
 
         with self._lock:
             probs = self._pipeline.predict_proba(features_df)[:, 1]
 
         results: list[PredictionResult] = []
-        for run, prob_raw in zip(validated_runs, probs):
+        for idx, (run, prob_raw) in enumerate(zip(validated_runs, probs)):
             prob = float(prob_raw)
             alert = bool(prob >= self.threshold_used)
             risk_band = _compute_risk_band(prob, self.threshold_used)
             warnings = collect_range_warnings(run, self.train_stats)
+            derived = DerivedFeatures(
+                power_w=float(physics_df.iloc[idx]["power_w"]),
+                temp_diff_k=float(physics_df.iloc[idx]["temp_diff_k"]),
+                wear_x_torque=float(physics_df.iloc[idx]["wear_x_torque"]),
+            )
             results.append(
                 PredictionResult(
                     failure_probability=prob,
@@ -227,6 +238,7 @@ class Predictor:
                     threshold_used=self.threshold_used,
                     model_version=self.model_version,
                     warnings=warnings,
+                    derived_features=derived,
                 )
             )
         return results

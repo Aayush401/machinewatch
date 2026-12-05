@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
+import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -40,10 +41,13 @@ from mw_api.schemas import (
     PredictionPageResponse,
     PredictionResponse,
     PredictRequest,
+    SimulateResponse,
     ValidationThresholdEntry,
 )
+from mw_ml.features import build_model_input_frame
 from mw_ml.inference import IntegrityError as ModelIntegrityError
 from mw_ml.inference import Predictor, _compute_sha256
+from mw_ml.schema import DerivedFeatures, RunInput
 
 LOGGER = logging.getLogger("mw_api.http")
 
@@ -199,7 +203,33 @@ def _verify_model_integrity_on_disk(app: FastAPI) -> Predictor:
     return predictor
 
 
-def _prediction_to_response(row: Prediction, *, model_version: str | None = None) -> PredictionResponse:
+def _derived_from_row(row: Prediction) -> DerivedFeatures:
+    raw_df = pd.DataFrame(
+        [
+            {
+                "Type": row.type,
+                "Air temperature [K]": row.air_temperature_k,
+                "Process temperature [K]": row.process_temperature_k,
+                "Rotational speed [rpm]": row.rotational_speed_rpm,
+                "Torque [Nm]": row.torque_nm,
+                "Tool wear [min]": row.tool_wear_min,
+            }
+        ]
+    )
+    phys = build_model_input_frame(raw_df, feature_set="PHYSICS")
+    return DerivedFeatures(
+        power_w=float(phys.iloc[0]["power_w"]),
+        temp_diff_k=float(phys.iloc[0]["temp_diff_k"]),
+        wear_x_torque=float(phys.iloc[0]["wear_x_torque"]),
+    )
+
+
+def _prediction_to_response(
+    row: Prediction,
+    *,
+    model_version: str | None = None,
+    derived_features: DerivedFeatures | None = None,
+) -> PredictionResponse:
     return PredictionResponse(
         id=row.id,
         created_at=row.created_at,
@@ -217,6 +247,7 @@ def _prediction_to_response(row: Prediction, *, model_version: str | None = None
         risk_band=row.risk_band,  # type: ignore[arg-type]
         threshold_used=row.threshold_used,
         warnings=dict(row.warnings or {}),
+        derived_features=derived_features or _derived_from_row(row),
     )
 
 
@@ -531,7 +562,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session.add(record)
                 session.commit()
                 session.refresh(record)
-                return _prediction_to_response(record, model_version=active_model.version)
+                return _prediction_to_response(
+                    record,
+                    model_version=active_model.version,
+                    derived_features=pred.derived_features,
+                )
         except (HTTPException, ServiceUnavailableError):
             raise
         except SQLAlchemyError as exc:
@@ -539,6 +574,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ServiceUnavailableError(
                 "Database is temporarily unavailable; prediction was not stored."
             ) from exc
+
+    @app.post(
+        "/api/v1/simulate",
+        response_model=SimulateResponse,
+        summary="Simulate single prediction (ephemeral)",
+        description="Score sensor telemetry with the startup-loaded model without persisting to Postgres.",
+        tags=["Predictions"],
+    )
+    @limiter.limit(cfg.simulate_rate_limit)
+    def simulate(request: Request, payload: RunInput) -> SimulateResponse:
+        """Score one telemetry run ephemerally without touching the database."""
+        _ = request
+        predictor_obj: Predictor | None = getattr(app.state, "predictor", None)
+        if predictor_obj is None:
+            predictor_obj = _verify_model_integrity_on_disk(app)
+        pred = predictor_obj.predict_one(payload)
+        return SimulateResponse(
+            failure_probability=pred.failure_probability,
+            alert=pred.alert,
+            risk_band=pred.risk_band,
+            threshold_used=pred.threshold_used,
+            model_version=pred.model_version,
+            warnings=pred.warnings,
+            derived_features=pred.derived_features,
+        )
 
     @app.get(
         "/api/v1/predictions",

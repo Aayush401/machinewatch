@@ -62,3 +62,13 @@ Record key technical and product decisions here.
   - **Client/server hard-limit parity**: `frontend/src/schemas/runInput.ts` mirrors the exact `RunInput` hard limits in `ml/src/mw_ml/schema.py` (`air 250–350 K`, `process 250–370 K`, `rpm 0–10000`, `torque 0–200 Nm`, `tool wear 0–1000 min`, `process >= air - 5 K`) so users get instant accessible `aria-describedby` feedback while the server remains authoritative (including mapping `422` errors back to fields).
   - **Validation vs. test separation**: `GET /api/v1/model` exposes a strictly regex-parsed `summary` object separating locked test metrics with 95% CIs (`39 failures in the test set`) from `validation_threshold_grid`, and the UI labels the threshold table explicitly as `Validation threshold table (not test results)`.
 - **Consequences**: Zero runtime bloat, consistent client/server validation contracts, and honest visual separation between validation threshold selection and locked test evaluation.
+
+### ADR-008 — Ephemeral `/api/v1/simulate`, Non-Persisted Sliders, and Self-Hosted Font/Icon Licensing
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: The interactive landing-page simulator fires debounced requests on slider movement. Persisting every intermediate slider tick to Postgres would pollute the prediction history and exhaust database writes, while external font CDNs violate self-hosting constraints.
+- **Decision**:
+  - **Separate `/api/v1/simulate` endpoint**: Uses the exact `RunInput` schema (no `machine_id`), computes `derived_features` via `mw_ml.features`, runs the startup-loaded `Predictor`, writes nothing to Postgres, and enforces a higher separate in-memory rate limit (`120/minute` vs `30/minute` for persisted `/api/v1/predict`).
+  - **No persistence on sliders**: Only explicit form submission on `/score` calls `/api/v1/predict` and records rows in `predictions`.
+  - **Self-hosted assets & license audit (`docs/THIRD_PARTY.md`)**: Verified `@fontsource-variable/inter` (`5.3.0`, `OFL-1.1`), `@fontsource-variable/jetbrains-mono` (`5.3.0`, `OFL-1.1`), and `lucide-react` (`1.88.0`, `ISC` / Feather `MIT`) directly from package `LICENSE` files; only the AI4I 2020 dataset (`CC BY 4.0`) is outside MIT/ISC/OFL/Apache and carries footer/docs attribution.
+- **Consequences**: Responsive live simulator UX with clean History data, zero external network font calls, and verified license compliance.

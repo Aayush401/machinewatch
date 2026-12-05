@@ -1,0 +1,17 @@
+# Third-Party Packages & Dataset Credits
+
+## New Frontend Assets & Icon Packages
+
+| Package | Version | License (verified from `node_modules/.../LICENSE`) | Purpose |
+| --- | --- | --- | --- |
+| `@fontsource-variable/inter` | `5.3.0` | `OFL-1.1` (SIL Open Font License 1.1) | Self-hosted UI sans-serif variable font (latin subset) |
+| `@fontsource-variable/jetbrains-mono` | `5.3.0` | `OFL-1.1` (SIL Open Font License 1.1) | Self-hosted tabular/telemetry monospace variable font (latin subset) |
+| `lucide-react` | `1.88.0` | `ISC` (Feather-derived icons under `MIT`) | Individual tree-shaken UI and risk-band SVG icons |
+
+All newly added npm packages are licensed under `OFL-1.1`, `ISC`, or `MIT`.
+
+## Dataset Attribution
+- **Dataset**: AI4I 2020 Predictive Maintenance Dataset (synthetic industrial telemetry)
+- **Source**: UCI Machine Learning Repository (`https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset`)
+- **License**: **CC BY 4.0** (Creative Commons Attribution 4.0 International — not MIT/ISC/OFL/Apache; attribution is displayed in the application footer and docs)
+- **Citation**: S. Matzka, "Explainable Artificial Intelligence for Predictive Maintenance Applications," 2020 Third International Conference on Artificial Intelligence for Industries (AI4I), 2020, DOI: `10.24432/C5HS5C`

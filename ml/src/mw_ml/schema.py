@@ -81,6 +81,14 @@ class RunBatch(BaseModel):
     rows: list[RunInput] = Field(..., max_length=MAX_BATCH_ROWS)
 
 
+class DerivedFeatures(BaseModel):
+    """Physics interaction features computed by mw_ml.features."""
+
+    power_w: float
+    temp_diff_k: float
+    wear_x_torque: float
+
+
 class PredictionResult(BaseModel):
     """Structured single-run failure prediction with alert, risk band, and soft warnings."""
 
@@ -90,6 +98,7 @@ class PredictionResult(BaseModel):
     threshold_used: float
     model_version: str
     warnings: dict[str, str] = Field(default_factory=dict)
+    derived_features: DerivedFeatures
 
 
 def collect_range_warnings(

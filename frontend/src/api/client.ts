@@ -7,6 +7,8 @@ import type {
   PredictPayload,
   ReadyResponse,
   RiskBand,
+  SimulatePayload,
+  SimulateResponse,
 } from '../types/api'
 
 const RAW_BASE_URL = (import.meta.env.VITE_API_URL ?? '').trim()
@@ -182,5 +184,16 @@ export function postPrediction(payload: PredictPayload): Promise<PredictionRecor
   return apiFetch<PredictionRecord>('/api/v1/predict', {
     method: 'POST',
     body: JSON.stringify(payload),
+  })
+}
+
+export function postSimulation(
+  payload: SimulatePayload,
+  signal?: AbortSignal,
+): Promise<SimulateResponse> {
+  return apiFetch<SimulateResponse>('/api/v1/simulate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    signal,
   })
 }

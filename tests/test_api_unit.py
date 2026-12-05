@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+import math
 from pathlib import Path
 
 import pytest
@@ -171,3 +172,32 @@ def test_rate_limiting_429_and_structured_json_logs() -> None:
         logger.setLevel(orig_level)
         logger.disabled = orig_disabled
         logger.propagate = orig_propagate
+
+
+def test_simulate_derived_features_rejects_machine_id_and_rate_limits() -> None:
+    app = create_app(Settings(database_url=None, simulate_rate_limit="2/minute", rate_limit="60/minute"))
+    client = TestClient(app)
+
+    # Extra field machine_id is rejected on /simulate.
+    bad_resp = client.post("/api/v1/simulate", json=_sample_payload(machine_id=1))
+    assert bad_resp.status_code == 422
+
+    # Valid simulate works with no DB and computes exact physics derived features.
+    payload = _sample_payload(
+        air_temperature_k=300.0,
+        process_temperature_k=310.5,
+        rotational_speed_rpm=1500.0,
+        torque_nm=50.0,
+        tool_wear_min=120.0,
+    )
+    resp1 = client.post("/api/v1/simulate", json=payload)
+    assert resp1.status_code == 200
+    body = resp1.json()
+    assert body["derived_features"]["power_w"] == pytest.approx(50.0 * 1500.0 * (2.0 * math.pi / 60.0))
+    assert body["derived_features"]["temp_diff_k"] == pytest.approx(10.5)
+    assert body["derived_features"]["wear_x_torque"] == pytest.approx(50.0 * 120.0)
+
+    assert client.post("/api/v1/simulate", json=payload).status_code == 200
+    limited = client.post("/api/v1/simulate", json=payload)
+    assert limited.status_code == 429
+    assert limited.json()["error"]["code"] == "rate_limit_exceeded"

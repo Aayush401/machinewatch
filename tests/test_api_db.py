@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections.abc import Generator
 from pathlib import Path
@@ -238,6 +239,14 @@ def test_api_ready_machines_predict_and_filters(
     low_data = low_resp.json()
     assert low_data["alert"] is False
     assert low_data["risk_band"] == "low"
+    assert low_data["derived_features"]["power_w"] == pytest.approx(
+        42.8 * 1551.0 * (2.0 * math.pi / 60.0)
+    )
+
+    # /simulate must NOT persist any row to predictions.
+    sim_resp = seeded_app_client.post("/api/v1/simulate", json=_sample_run())
+    assert sim_resp.status_code == 200
+    assert sim_resp.json()["derived_features"]["temp_diff_k"] == pytest.approx(308.6 - 298.1)
 
     high_resp = seeded_app_client.post(
         "/api/v1/predict",

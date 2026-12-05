@@ -1,3 +1,5 @@
+import { AlertTriangle, RotateCw } from 'lucide-react'
+
 import type { ReadinessPhase } from '../hooks/useBackendReadiness'
 
 interface ColdStartBannerProps {
@@ -23,9 +25,13 @@ export function ColdStartBanner({ phase, onRetry }: ColdStartBannerProps) {
 
   return (
     <div className="banner banner-error" role="alert">
-      <span>Cannot reach the server after 90 seconds. Check that the backend is running.</span>
+      <span className="banner-inline-msg">
+        <AlertTriangle size={16} aria-hidden="true" />
+        <span>Cannot reach the server after 90 seconds. Check that the backend is running.</span>
+      </span>
       <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
-        Retry
+        <RotateCw size={14} aria-hidden="true" />
+        <span>Retry</span>
       </button>
     </div>
   )

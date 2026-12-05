@@ -12,6 +12,12 @@ export interface PredictPayload {
   machine_id?: number | null
 }
 
+export interface DerivedFeatures {
+  power_w: number
+  temp_diff_k: number
+  wear_x_torque: number
+}
+
 export interface PredictionRecord {
   id: string
   created_at: string
@@ -29,6 +35,26 @@ export interface PredictionRecord {
   risk_band: RiskBand
   threshold_used: number
   warnings: Record<string, string>
+  derived_features: DerivedFeatures
+}
+
+export interface SimulatePayload {
+  type: MachineType
+  air_temperature_k: number
+  process_temperature_k: number
+  rotational_speed_rpm: number
+  torque_nm: number
+  tool_wear_min: number
+}
+
+export interface SimulateResponse {
+  failure_probability: number
+  alert: boolean
+  risk_band: RiskBand
+  threshold_used: number
+  model_version: string
+  warnings: Record<string, string>
+  derived_features: DerivedFeatures
 }
 
 export interface PredictionPageResponse {
