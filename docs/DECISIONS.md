@@ -38,3 +38,17 @@ Record key technical and product decisions here.
 - **Context**: Deviation from the no-weights rule: 0.4 MB model committed deliberately for deployment; integrity protected by sha256 in manifest.
 - **Decision**: Copy the train-only fitted pipeline (`models/selected_model.joblib`) to `ml/artifacts/model.joblib` with a targeted `.gitignore` exception (`!ml/artifacts/model.joblib`, keeping all other `*.joblib` files ignored) and record its SHA-256 digest and metadata in `ml/artifacts/model_manifest.json`.
 - **Consequences**: Enables reproducible, self-contained inference and integrity verification before deserializing `joblib` without retraining or exposing `val.csv`/`test.csv`.
+
+### ADR-005 — Neon Serverless Postgres Engine & Cold-Start Retry Policy
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: Neon scales compute to zero after inactivity, so the first connection attempt can take several seconds and idle pooled connections can drop.
+- **Decision**: Normalize `postgres://` and `postgresql://` URLs to `postgresql+psycopg://`, configure synchronous SQLAlchemy with `pool_pre_ping=True`, `pool_size=2`, `max_overflow=2`, `connect_timeout=10`, and retry `SELECT 1` up to 3 times with short exponential backoff (`0.5s`, `1.0s`).
+- **Consequences**: Absorbs cold-start wakeups cleanly while bounding total pool size for serverless connection limits and failing fast into a friendly HTTP `503` when the DB is truly unreachable.
+
+### ADR-006 — In-Memory Rate Limiting via `slowapi` (Single-Instance Scope)
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: The API needs per-IP rate limiting (`60/minute` default, `30/minute` on `POST /api/v1/predict`) without introducing a Redis dependency in this stage.
+- **Decision**: Use `slowapi` with its default in-memory storage, `SlowAPIMiddleware`, and a synchronous `RateLimitExceeded` exception handler returning the standard `429` JSON error envelope.
+- **Consequences**: Simple zero-dependency protection for single-instance deployments; limits are per-process and not shared across horizontally scaled replicas (move to Redis-backed storage if scaling beyond one instance).

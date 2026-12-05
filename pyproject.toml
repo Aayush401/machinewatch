@@ -15,6 +15,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+backend = [
+    "fastapi==0.165.1",
+    "uvicorn==0.55.0",
+    "sqlalchemy==2.1.9",
+    "alembic==1.20.1",
+    "psycopg[binary]==3.3.9",
+    "pydantic-settings==2.16.4",
+    "slowapi==0.1.10",
+]
 inference = [
     "scikit-learn==1.9.1",
     "lightgbm==4.7.0",
@@ -46,3 +55,9 @@ where = ["backend/src", "ml/src"]
 [tool.ruff]
 line-length = 100
 src = ["backend/src", "ml/src"]
+
+[tool.pytest.ini_options]
+markers = [
+    "unit: fast unit tests requiring no database",
+    "db: database integration tests requiring TEST_DATABASE_URL",
+]

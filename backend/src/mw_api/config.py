@@ -1,0 +1,63 @@
+"""Environment-driven settings and database URL normalization for MachineWatch API."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalize postgres:// or postgresql:// URLs to postgresql+psycopg://."""
+    stripped = url.strip()
+    if stripped.startswith("postgres://"):
+        return "postgresql+psycopg://" + stripped[len("postgres://") :]
+    if stripped.startswith("postgresql://"):
+        return "postgresql+psycopg://" + stripped[len("postgresql://") :]
+    return stripped
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables (and optional .env)."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    database_url: str | None = Field(default=None, alias="DATABASE_URL")
+    test_database_url: str | None = Field(default=None, alias="TEST_DATABASE_URL")
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://localhost:3000",
+        alias="CORS_ORIGINS",
+    )
+    rate_limit: str = Field(default="60/minute", alias="RATE_LIMIT")
+    predict_rate_limit: str = Field(default="30/minute", alias="PREDICT_RATE_LIMIT")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    db_connect_timeout: int = Field(default=10, ge=1, alias="DB_CONNECT_TIMEOUT")
+    db_retry_attempts: int = Field(default=3, ge=1, alias="DB_RETRY_ATTEMPTS")
+    model_path: Path = Field(default=Path("ml/artifacts/model.joblib"), alias="MODEL_PATH")
+    manifest_path: Path = Field(
+        default=Path("ml/artifacts/model_manifest.json"),
+        alias="MANIFEST_PATH",
+    )
+
+    def get_normalized_database_url(self) -> str | None:
+        """Return normalized SQLAlchemy psycopg v3 URL if DATABASE_URL is configured."""
+        if not self.database_url:
+            return None
+        return normalize_database_url(self.database_url)
+
+    def get_cors_origins(self) -> list[str]:
+        """Parse CORS_ORIGINS from comma-separated string or JSON list."""
+        raw = self.cors_origins.strip()
+        if not raw:
+            return []
+        if raw.startswith("["):
+            parsed = json.loads(raw)
+            return [str(item).strip() for item in parsed if str(item).strip()]
+        return [item.strip() for item in raw.split(",") if item.strip()]
