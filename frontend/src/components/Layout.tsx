@@ -19,6 +19,7 @@ import { useTheme, type ThemePreference } from '../hooks/useTheme'
 import { ColdStartBanner } from './ColdStartBanner'
 
 const NAV_ITEMS = [
+  { to: '/dashboard', label: 'Dashboard', end: false, authOnly: true },
   { to: '/', label: 'Overview', end: true, authOnly: false },
   { to: '/score', label: 'Log a run', end: false, authOnly: false },
   { to: '/history', label: 'History', end: false, authOnly: false },

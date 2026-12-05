@@ -303,3 +303,70 @@ class ErrorResponse(BaseModel):
     """Consistent JSON error payload for 422/404/429/503 responses."""
 
     error: ErrorBody
+
+
+class DashboardKpis(BaseModel):
+    """Top-line run & alert counts comparing the active window against the prior period."""
+
+    total_runs: int
+    alerts: int
+    alert_rate: float
+    runs_in_period: int
+    alerts_in_period: int
+    previous_period_runs: int
+    previous_period_alerts: int
+
+
+class DashboardDailyPoint(BaseModel):
+    """Single UTC day aggregate point in the dashboard daily series."""
+
+    date: str
+    runs: int
+    alerts: int
+    mean_probability: float
+
+
+class DashboardHistogramBin(BaseModel):
+    """One fixed 10%-wide probability histogram bucket over [0, 1]."""
+
+    bin_start: float
+    bin_end: float
+    label: str
+    count: int
+
+
+class DashboardMachineAlertCount(BaseModel):
+    """In-period alert count aggregated per machine (or Unassigned)."""
+
+    machine_id: int | None
+    machine_name: str
+    alerts: int
+
+
+class DashboardTopRiskItem(BaseModel):
+    """Highest-probability run in the selected period."""
+
+    id: uuid.UUID
+    created_at: datetime
+    machine_id: int | None
+    machine_name: str
+    failure_probability: float
+    risk_band: Literal["low", "medium", "high"]
+    alert: bool
+    source: Literal["single", "batch"]
+    batch_id: uuid.UUID | None
+
+
+class DashboardSummaryResponse(BaseModel):
+    """SQL-aggregated per-user dashboard metrics, time series, histogram, and top-risk runs."""
+
+    kpis: DashboardKpis
+    risk_band_counts: RiskBandCounts
+    daily_series: list[DashboardDailyPoint]
+    probability_histogram: list[DashboardHistogramBin]
+    alerts_by_machine: list[DashboardMachineAlertCount]
+    top_risk: list[DashboardTopRiskItem]
+    generated_at: datetime
+    period_days: int
+    timezone: Literal["UTC"] = "UTC"
+    threshold: float

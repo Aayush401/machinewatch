@@ -42,6 +42,11 @@ from mw_api.batches import (
     sanitize_filename,
 )
 from mw_api.config import Settings
+from mw_api.dashboard import (
+    DEFAULT_DASHBOARD_DAYS,
+    MAX_DASHBOARD_DAYS,
+    build_dashboard_summary,
+)
 from mw_api.db import connect_with_retry, create_db_engine, create_session_factory
 from mw_api.logging_config import configure_logging, request_id_ctx
 from mw_api.models import AuditLog, Batch, Machine, ModelVersion, Prediction, User
@@ -54,6 +59,7 @@ from mw_api.schemas import (
     BatchPredictionRowResponse,
     BatchRowError,
     BatchSummaryResponse,
+    DashboardSummaryResponse,
     ErrorBody,
     ErrorResponse,
     LoginRequest,
@@ -1776,5 +1782,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             LOGGER.warning("delete_batch_db_failed")
             raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get(
+        "/api/v1/dashboard/summary",
+        response_model=DashboardSummaryResponse,
+        summary="Per-user dashboard aggregates",
+        description=(
+            "Aggregate caller's prediction KPIs, daily UTC series, probability histogram, "
+            "alerts by machine, and top-risk runs strictly in Postgres SQL."
+        ),
+        tags=["Dashboard"],
+    )
+    def get_dashboard_summary(
+        request: Request,
+        current_user: Annotated[User, Depends(require_current_user)],
+        days: Annotated[int, Query(ge=1, le=MAX_DASHBOARD_DAYS)] = DEFAULT_DASHBOARD_DAYS,
+    ) -> DashboardSummaryResponse:
+        """Return SQL-aggregated dashboard summary strictly scoped to the signed-in user."""
+        _ = request
+        summary_obj: ModelSummary | None = getattr(app.state, "model_summary", None)
+        predictor_obj: Predictor | None = getattr(app.state, "predictor", None)
+        if summary_obj is not None:
+            threshold = float(summary_obj.threshold)
+        elif predictor_obj is not None:
+            threshold = float(predictor_obj.threshold)
+        else:
+            manifest_obj, loaded_summary, loaded_predictor, err = _load_manifest_and_predictor(cfg)
+            app.state.manifest = manifest_obj
+            app.state.model_summary = loaded_summary
+            app.state.predictor = loaded_predictor
+            app.state.model_error = err
+            if loaded_summary is None:
+                raise ServiceUnavailableError(err or "Model manifest is unavailable.")
+            threshold = float(loaded_summary.threshold)
+
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                return build_dashboard_summary(
+                    session,
+                    user_id=current_user.id,
+                    days=days,
+                    threshold=threshold,
+                )
+        except SQLAlchemyError as exc:
+            LOGGER.warning("dashboard_summary_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
 
     return app

@@ -34,6 +34,9 @@ const BatchUploadPage = lazy(() =>
 const BatchDetailPage = lazy(() =>
   import('./pages/BatchDetailPage').then((m) => ({ default: m.BatchDetailPage })),
 )
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
+)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -63,6 +66,16 @@ export function App() {
           <Routes>
             <Route element={<Layout />}>
               <Route path="/" element={<LandingPage />} />
+              <Route
+                path="/dashboard"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <DashboardPage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
               <Route
                 path="/login"
                 element={

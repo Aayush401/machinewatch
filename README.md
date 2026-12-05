@@ -79,6 +79,7 @@ Measured in CI under emulated container caps (`--cpus 0.1 --memory 512m` on `ubu
 - **Single-instance in-memory rate limiting**: `slowapi` uses in-memory per-process counters and would not share state across horizontally scaled backend replicas.
 - **Minimal backup retention**: Database state relies solely on Neon Postgres's free-tier point-in-time restore window.
 - **Batch storage quotas & synchronous worker**: Batch uploads are capped at `512 KB` / `1,000` rows, `20` batches and `10,000` stored predictions per user ([docs/BATCH_DESIGN.md](docs/BATCH_DESIGN.md)); scoring runs synchronously inside the single `uvicorn` worker, blocking that worker for the duration of batch scoring and inserts.
+- **Dashboard UTC scoring timestamps & 90-day cap**: The `/dashboard` route aggregates by server `created_at` (UTC) when runs are scored rather than original sensor timestamps, over a `1–90` day window ([docs/DASHBOARD_DESIGN.md](docs/DASHBOARD_DESIGN.md); screenshots to be added).
 - **Free-tier cold starts**: Render free-tier web instances sleep when idle (up to ~1 minute wakeup) and Neon scales to zero after 5 minutes of inactivity.
 - **Emulated container benchmark**: Docker latency/memory figures were measured under `--cpus 0.1 --memory 512m` on GitHub Actions, not directly on Render.
 - **Python patch-version warning**: The model artifact was saved on Python `3.11.9` while the container image uses a newer `3.11.x` Debian Bookworm patch release, so the service logs a patch-version mismatch warning at startup.

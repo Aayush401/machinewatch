@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text
 
 from mw_api.config import Settings, normalize_database_url
-from mw_api.db import create_db_engine, create_session_factory
+from mw_api.db import connect_with_retry, create_db_engine, create_session_factory
 from mw_api.logging_config import JsonFormatter
 from mw_api.main import create_app
 from mw_api.models import AuditLog, ModelVersion, Prediction, User
@@ -70,6 +70,7 @@ def auth_db_engine(test_db_url: str) -> Generator[Engine, None, None]:
 
 @pytest.fixture()
 def clean_auth_db(auth_db_engine: Engine) -> Generator[Engine, None, None]:
+    connect_with_retry(auth_db_engine, max_attempts=3)
     with auth_db_engine.begin() as conn:
         conn.execute(
             text(

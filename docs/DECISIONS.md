@@ -102,3 +102,13 @@ Record key technical and product decisions here.
   - **Storage quotas & cascade deletion**: Enforce max `20` batches and `10,000` stored predictions per user (`409` on overflow), with `ON DELETE CASCADE` on `predictions.batch_id` so deleting a batch frees prediction quota immediately.
   - **CSV injection defense & filename sanitisation**: Strip path/control chars from `?filename=` and prefix exported text cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`.
 - **Consequences**: Zero extra Python or npm dependencies and fast vectorised scoring; uploads hold the single `uvicorn` worker while scoring and persist synchronously (`docs/BATCH_DESIGN.md`).
+
+### ADR-012 — SQL-Aggregated Dashboard Summary and Zero-Library Accessible SVG Charts
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: Logged-in users need KPI deltas, daily UTC run/alert trends, probability histograms, machine alert breakdowns, and top-risk links at `/dashboard` without blowing the `< 200 KB` gzip JS budget or pulling raw prediction rows to the client.
+- **Decision**:
+  - **O(1) Postgres SQL aggregation (`GET /api/v1/dashboard/summary?days=30`)**: Run 5 constant SQL queries scoped strictly by `user_id` and UTC `created_at` (leveraging `ix_predictions_user_created_desc`), returning zeros and empty lists (`200`) for empty users (`docs/DASHBOARD_DESIGN.md`).
+  - **Custom SVG chart primitives (`src/components/charts/`)**: Implement `BarChart`, `LineChart`, `Histogram`, `DonutOrStackedBar`, and `Sparkline` using theme CSS tokens, SVG fill patterns, keyboard/focus/touch tooltips, `role="img"` summaries, and a `"View as table"` toggle on every chart, lazy-loaded inside `DashboardPage` (`7.80 kB` gzip).
+  - **Honest timestamps & browser demo loader**: Explicitly note that timelines group by UTC scoring time (`created_at`), and generate ~200 synthetic browser rows via `POST /api/v1/batches` in the empty state while enforcing existing account quotas (`409`).
+- **Consequences**: Constant query count under row growth, full theme/a11y/reduced-motion parity, and `165.83 kB` total JS gzip (`5.54 kB` CSS gzip) with zero third-party charting dependencies.

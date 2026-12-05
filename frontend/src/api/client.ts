@@ -4,6 +4,7 @@ import type {
   BatchCreateResponse,
   BatchDetailResponse,
   BatchPageResponse,
+  DashboardSummaryResponse,
   MachineListResponse,
   ModelMetadataResponse,
   PredictionPageResponse,
@@ -373,4 +374,11 @@ export async function downloadCsvWithAuth(path: string, fallbackFilename: string
   anchor.click()
   anchor.remove()
   window.URL.revokeObjectURL(objectUrl)
+}
+
+export function fetchDashboardSummary(days: 7 | 30 | 90): Promise<DashboardSummaryResponse> {
+  const search = new URLSearchParams({ days: String(days) })
+  return apiFetch<DashboardSummaryResponse>(`/api/v1/dashboard/summary?${search.toString()}`, {
+    method: 'GET',
+  })
 }

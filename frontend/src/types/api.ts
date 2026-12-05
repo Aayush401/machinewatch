@@ -170,6 +170,61 @@ export interface BatchDetailResponse {
   items: BatchPredictionRow[]
 }
 
+export interface DashboardKpis {
+  total_runs: number
+  alerts: number
+  alert_rate: number
+  runs_in_period: number
+  alerts_in_period: number
+  previous_period_runs: number
+  previous_period_alerts: number
+}
+
+export interface DashboardDailyPoint {
+  date: string
+  runs: number
+  alerts: number
+  mean_probability: number
+}
+
+export interface DashboardHistogramBin {
+  bin_start: number
+  bin_end: number
+  label: string
+  count: number
+}
+
+export interface DashboardMachineAlertCount {
+  machine_id: number | null
+  machine_name: string
+  alerts: number
+}
+
+export interface DashboardTopRiskItem {
+  id: string
+  created_at: string
+  machine_id: number | null
+  machine_name: string
+  failure_probability: number
+  risk_band: RiskBand
+  alert: boolean
+  source: 'single' | 'batch'
+  batch_id: string | null
+}
+
+export interface DashboardSummaryResponse {
+  kpis: DashboardKpis
+  risk_band_counts: RiskBandCounts
+  daily_series: DashboardDailyPoint[]
+  probability_histogram: DashboardHistogramBin[]
+  alerts_by_machine: DashboardMachineAlertCount[]
+  top_risk: DashboardTopRiskItem[]
+  generated_at: string
+  period_days: number
+  timezone: 'UTC'
+  threshold: number
+}
+
 export interface MachineListResponse {
   total: number
   items: MachineRecord[]
