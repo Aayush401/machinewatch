@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { ApiClientError, fetchModelMetadata } from '../api/client'
+import { BarChart } from '../components/charts/BarChart'
+import { formatDecimal } from '../components/charts/chartFormat'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import type { MetricWithCI } from '../types/api'
 
@@ -178,6 +180,119 @@ export function ModelPage() {
                   </td>
                   <td className="mono">{row.precision.toFixed(4)}</td>
                   <td className="mono">{row.recall.toFixed(4)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="global-imp-heading">
+        <div className="card-header-row">
+          <div>
+            <h2 id="global-imp-heading">Offline global feature importance</h2>
+            <p className="muted">
+              Measured descriptively on validation data ({modelQuery.data.global_importance.val_rows}{' '}
+              rows; 20 permutation repeats, seed {modelQuery.data.global_importance.seed}). Correlated
+              features share importance, and TreeSHAP values are in log-odds—describing the model,
+              not physical causality.
+            </p>
+          </div>
+          <span className="pill pill-muted">Validation split only</span>
+        </div>
+
+        <div className="dashboard-charts-grid">
+          <BarChart
+            title="Raw-input permutation importance (PR-AUC drop)"
+            subtitle={`Baseline validation PR-AUC ${modelQuery.data.global_importance.baseline_pr_auc.toFixed(4)}`}
+            caption="Raw columns were permuted before computing physics features so derived interactions moved jointly."
+            items={modelQuery.data.global_importance.permutation_importance.map((item) => ({
+              key: item.feature,
+              label: item.label,
+              value: Math.max(0, item.pr_auc_drop_mean),
+              note: `std ${item.pr_auc_drop_std.toFixed(4)}`,
+            }))}
+            valueColumnLabel="PR-AUC drop"
+            tone="accent"
+            valueFormatter={(val) => val.toFixed(3)}
+          />
+
+          <BarChart
+            title="Mean |TreeSHAP| contribution (log-odds)"
+            subtitle="Magnitude across 2,000 validation rows"
+            caption="Mean absolute log-odds contribution per transformed model feature."
+            items={modelQuery.data.global_importance.mean_abs_treeshap.map((item) => ({
+              key: item.feature,
+              label: item.label,
+              value: item.mean_abs_contribution,
+            }))}
+            valueColumnLabel="Mean |log-odds|"
+            tone="high"
+            valueFormatter={(val) => val.toFixed(3)}
+          />
+        </div>
+      </section>
+
+      <section className="card validation-section" aria-labelledby="robustness-heading">
+        <div className="card-header-row">
+          <h2 id="robustness-heading">Covariate shift robustness checks (validation split)</h2>
+          <span className="pill pill-muted">
+            {modelQuery.data.robustness.val_failures} validation failures /{' '}
+            {modelQuery.data.robustness.val_rows} rows
+          </span>
+        </div>
+
+        <div className="caveat-box" style={{ marginTop: 0, marginBottom: 'var(--space-4)' }}>
+          <h3>Validation-only caveat (noisy small sample)</h3>
+          <p>
+            These shift scenarios use the synthetic 2,000-row validation split containing only{' '}
+            <strong>{modelQuery.data.robustness.val_failures} failure events</strong>, so recall
+            and precision changes are noisy (each failure is ~2.2 percentage points). Locked test
+            data was never touched for robustness or explanation runs.
+          </p>
+        </div>
+
+        <div
+          className="table-scroll"
+          tabIndex={0}
+          role="region"
+          aria-label="Validation robustness shift table"
+        >
+          <table className="data-table">
+            <caption>
+              Single-shift sensitivity at threshold {modelQuery.data.robustness.threshold.toFixed(4)}{' '}
+              ({modelQuery.data.docs})
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Shift scenario</th>
+                <th scope="col">PR-AUC</th>
+                <th scope="col">Recall</th>
+                <th scope="col">Precision</th>
+                <th scope="col">Alert rate</th>
+                <th scope="col">TP / FP / FN</th>
+              </tr>
+            </thead>
+            <tbody>
+              {modelQuery.data.robustness.scenarios.map((row) => (
+                <tr key={row.scenario}>
+                  <td title={row.description}>{row.label}</td>
+                  <td className="mono">
+                    {row.pr_auc.toFixed(4)} ({row.delta_pr_auc >= 0 ? '+' : ''}
+                    {row.delta_pr_auc.toFixed(4)})
+                  </td>
+                  <td className="mono">
+                    {row.recall.toFixed(4)} ({row.delta_recall >= 0 ? '+' : ''}
+                    {row.delta_recall.toFixed(4)})
+                  </td>
+                  <td className="mono">
+                    {row.precision.toFixed(4)} ({row.delta_precision >= 0 ? '+' : ''}
+                    {row.delta_precision.toFixed(4)})
+                  </td>
+                  <td className="mono">{formatDecimal(row.alert_rate * 100)}%</td>
+                  <td className="mono">
+                    {row.tp} / {row.fp} / {row.fn}
+                  </td>
                 </tr>
               ))}
             </tbody>

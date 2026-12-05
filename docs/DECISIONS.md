@@ -112,3 +112,13 @@ Record key technical and product decisions here.
   - **Custom SVG chart primitives (`src/components/charts/`)**: Implement `BarChart`, `LineChart`, `Histogram`, `DonutOrStackedBar`, and `Sparkline` using theme CSS tokens, SVG fill patterns, keyboard/focus/touch tooltips, `role="img"` summaries, and a `"View as table"` toggle on every chart, lazy-loaded inside `DashboardPage` (`7.80 kB` gzip).
   - **Honest timestamps & browser demo loader**: Explicitly note that timelines group by UTC scoring time (`created_at`), and generate ~200 synthetic browser rows via `POST /api/v1/batches` in the empty state while enforcing existing account quotas (`409`).
 - **Consequences**: Constant query count under row growth, full theme/a11y/reduced-motion parity, and `165.83 kB` total JS gzip (`5.54 kB` CSS gzip) with zero third-party charting dependencies.
+
+### ADR-013 — Native LightGBM TreeSHAP Explanations, Reference Integrity, and Per-User PSI Monitoring
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: Users need per-run feature attributions (`"Why this score"`), global importance and covariate shift robustness on `/model`, and per-user input/prediction drift monitoring (`/monitoring`) without introducing `shap` or heavy runtime packages.
+- **Decision**:
+  - **Booster-native `pred_contrib=True` in `Predictor`**: Compute log-odds contributions directly via the startup-loaded LightGBM `Booster` for `/simulate`, `/predict`, and `GET /api/v1/predictions/{id}/explanation` (`409` on model version mismatch), while leaving `predict_batch` for CSV uploads fast (`include_contributions=False`).
+  - **Manifest-pinned `reference_stats.json`**: Record SHA-256 of `ml/artifacts/reference_stats.json` inside `model_manifest.json` and refuse API startup on mismatch or schema failure, mirroring `model.joblib` integrity checks (`docs/EXPLANATIONS_AND_ROBUSTNESS.md`).
+  - **SQL PSI with 30-sample minimum (`GET /api/v1/monitoring/summary`)**: Aggregate caller's raw input bin counts and prediction distribution in `O(1)` SQL (`2` queries) against frozen `train.csv` quantile edges and `val.csv` probabilities, withholding PSI verdicts below `30` runs and documenting the lack of ground-truth label feedback (`docs/MONITORING_DESIGN.md`).
+- **Consequences**: Zero extra runtime ML dependencies, deterministic TreeSHAP parity (`max_raw_score_diff <= 1e-6`), and strict user isolation across explanations and drift metrics.

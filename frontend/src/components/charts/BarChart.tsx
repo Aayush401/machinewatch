@@ -18,6 +18,7 @@ interface BarChartProps {
   valueColumnLabel: string
   emptyMessage?: string
   tone?: 'accent' | 'high'
+  valueFormatter?: (value: number) => string
 }
 
 export function BarChart({
@@ -28,11 +29,12 @@ export function BarChart({
   valueColumnLabel,
   emptyMessage = 'No data recorded in this period.',
   tone = 'high',
+  valueFormatter = formatInt,
 }: BarChartProps) {
   const patternId = useId()
   const [activeKey, setActiveKey] = useState<string | null>(null)
 
-  const maxVal = Math.max(1, ...items.map((item) => item.value))
+  const maxVal = Math.max(0.01, ...items.map((item) => item.value))
   const width = 620
   const labelColWidth = 140
   const rightPad = 56
@@ -51,7 +53,7 @@ export function BarChart({
       caption={caption}
       tableCaption={`${title} (${valueColumnLabel})`}
       tableHeaders={['Category', valueColumnLabel]}
-      tableRows={items.map((item) => [item.label, formatInt(item.value)])}
+      tableRows={items.map((item) => [item.label, valueFormatter(item.value)])}
     >
       {items.length === 0 ? (
         <p className="muted">{emptyMessage}</p>
@@ -61,7 +63,7 @@ export function BarChart({
             className="chart-svg"
             viewBox={`0 0 ${width} ${height}`}
             role="img"
-            aria-label={`${title}: ${items.map((i) => `${i.label} ${formatInt(i.value)}`).join(', ')}`}
+            aria-label={`${title}: ${items.map((i) => `${i.label} ${valueFormatter(i.value)}`).join(', ')}`}
           >
             <defs>
               <pattern
@@ -85,7 +87,7 @@ export function BarChart({
                   key={item.key}
                   tabIndex={0}
                   className="chart-focus-target"
-                  aria-label={`${item.label}: ${formatInt(item.value)} ${valueColumnLabel.toLowerCase()}`}
+                  aria-label={`${item.label}: ${valueFormatter(item.value)} ${valueColumnLabel.toLowerCase()}`}
                   onMouseEnter={() => setActiveKey(item.key)}
                   onMouseLeave={() => setActiveKey(null)}
                   onFocus={() => setActiveKey(item.key)}
@@ -124,7 +126,7 @@ export function BarChart({
                     y={y + 19}
                     className="chart-value-text mono"
                   >
-                    {formatInt(item.value)}
+                    {valueFormatter(item.value)}
                   </text>
                 </g>
               )
@@ -134,11 +136,12 @@ export function BarChart({
           <div className="chart-tooltip-bar mono" aria-live="polite">
             {activeItem ? (
               <span>
-                {activeItem.label}: {formatInt(activeItem.value)} {valueColumnLabel.toLowerCase()}
+                {activeItem.label}: {valueFormatter(activeItem.value)}{' '}
+                {valueColumnLabel.toLowerCase()}
                 {activeItem.note ? ` (${activeItem.note})` : ''}
               </span>
             ) : (
-              <span className="muted">Focus or tap a bar for exact counts</span>
+              <span className="muted">Focus or tap a bar for exact values</span>
             )}
           </div>
         </>

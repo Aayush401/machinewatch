@@ -365,3 +365,58 @@ def test_root_route_get_head_and_excluded_from_openapi() -> None:
     openapi_resp = client.get("/openapi.json")
     assert openapi_resp.status_code == 200
     assert "/" not in openapi_resp.json()["paths"]
+
+
+def test_model_endpoint_exposes_offline_importance_robustness_and_docs() -> None:
+    client = TestClient(create_app(_unit_settings()))
+    resp = client.get("/api/v1/model")
+    assert resp.status_code == 200
+    body = resp.json()
+
+    assert "docs/EXPLANATIONS_AND_ROBUSTNESS.md" in body["docs"]
+    gi = body["global_importance"]
+    assert gi["units"] == "log-odds"
+    assert gi["n_repeats"] == 20
+    assert gi["seed"] == 0
+    assert gi["val_rows"] == 2000
+    assert len(gi["permutation_importance"]) == 6
+    assert len(gi["mean_abs_treeshap"]) == 11
+
+    rob = body["robustness"]
+    assert rob["val_rows"] == 2000
+    assert rob["val_failures"] == 45
+    assert len(rob["scenarios"]) == 8
+    assert rob["scenarios"][0]["scenario"] == "unshifted"
+
+
+def test_simulate_returns_top_6_treeshap_contributions() -> None:
+    client = TestClient(create_app(_unit_settings()))
+    payload = _sample_payload(
+        type="M",
+        air_temperature_k=301.0,
+        process_temperature_k=310.5,
+        rotational_speed_rpm=1320.0,
+        torque_nm=68.0,
+        tool_wear_min=200.0,
+    )
+    resp = client.post("/api/v1/simulate", json=payload)
+    assert resp.status_code == 200
+    contribs = resp.json()["contributions"]
+    assert contribs["units"] == "log-odds"
+    assert isinstance(contribs["bias"], float)
+    assert len(contribs["features"]) == 6
+    abs_vals = [abs(item["contribution"]) for item in contribs["features"]]
+    assert abs_vals == sorted(abs_vals, reverse=True)
+    for item in contribs["features"]:
+        assert item["direction"] in {"raises risk", "lowers risk"}
+        assert ("raises risk" if item["contribution"] >= 0 else "lowers risk") == item["direction"]
+
+
+def test_reference_stats_sha_mismatch_refuses_startup(tmp_path: Path) -> None:
+    from mw_ml.inference import IntegrityError as ModelIntegrityError
+
+    tampered_stats = tmp_path / "reference_stats.json"
+    tampered_stats.write_text('{"tampered": true}\n', encoding="utf-8")
+
+    with pytest.raises(ModelIntegrityError, match="SHA-256 mismatch"):
+        create_app(_unit_settings(reference_stats_path=tampered_stats))

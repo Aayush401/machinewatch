@@ -5,6 +5,7 @@ import { useForm } from 'react-hook-form'
 
 import { ApiClientError, fetchMachines, postPrediction } from '../api/client'
 import { RiskBadge } from '../components/RiskBadge'
+import { WhyThisScorePanel } from '../components/WhyThisScorePanel'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import {
   NORMAL_RUN_EXAMPLE,
@@ -365,6 +366,10 @@ export function ScorePage() {
                   </ul>
                 )}
               </div>
+
+              {result.contributions && (
+                <WhyThisScorePanel contributions={result.contributions} compact />
+              )}
             </div>
           )}
         </section>

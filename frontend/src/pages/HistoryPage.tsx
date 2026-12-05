@@ -2,8 +2,14 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { ApiClientError, fetchMachines, fetchPredictions } from '../api/client'
+import {
+  ApiClientError,
+  fetchMachines,
+  fetchPredictionExplanation,
+  fetchPredictions,
+} from '../api/client'
 import { RiskBadge } from '../components/RiskBadge'
+import { WhyThisScorePanel } from '../components/WhyThisScorePanel'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import type { RiskBand } from '../types/api'
 
@@ -15,10 +21,18 @@ export function HistoryPage() {
   const [alertFilter, setAlertFilter] = useState<string>('all')
   const [riskFilter, setRiskFilter] = useState<string>('all')
   const [machineFilter, setMachineFilter] = useState<string>('all')
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
 
   const machinesQuery = useQuery({
     queryKey: ['machines'],
     queryFn: fetchMachines,
+    retry: 1,
+  })
+
+  const explanationQuery = useQuery({
+    queryKey: ['prediction-explanation', selectedRunId],
+    queryFn: () => fetchPredictionExplanation(selectedRunId!),
+    enabled: Boolean(selectedRunId),
     retry: 1,
   })
 
@@ -173,6 +187,7 @@ export function HistoryPage() {
                     <th scope="col">Probability</th>
                     <th scope="col">Risk band</th>
                     <th scope="col">Alert</th>
+                    <th scope="col">Explain</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -192,11 +207,65 @@ export function HistoryPage() {
                         <RiskBadge band={row.risk_band} />
                       </td>
                       <td>{row.alert ? 'Yes' : 'No'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className={
+                            selectedRunId === row.id
+                              ? 'btn btn-primary btn-sm'
+                              : 'btn btn-secondary btn-sm'
+                          }
+                          aria-pressed={selectedRunId === row.id}
+                          onClick={() =>
+                            setSelectedRunId((prev) => (prev === row.id ? null : row.id))
+                          }
+                        >
+                          Why?
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+
+            {selectedRunId && (
+              <section
+                className="why-panel"
+                role="region"
+                aria-label="Run explanation"
+                aria-live="polite"
+              >
+                <div className="card-header-row" style={{ marginBottom: 'var(--space-2)' }}>
+                  <h2 style={{ fontSize: 'var(--text-base)' }}>
+                    Explanation for run <span className="mono">{selectedRunId.slice(0, 8)}</span>
+                  </h2>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setSelectedRunId(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+                {explanationQuery.isLoading ? (
+                  <div className="skeleton-stack" aria-busy="true">
+                    <div className="skeleton-line" />
+                    <div className="skeleton-line" />
+                  </div>
+                ) : explanationQuery.isError ? (
+                  <div className="banner banner-error" role="alert">
+                    <span>
+                      {explanationQuery.error instanceof ApiClientError
+                        ? explanationQuery.error.message
+                        : 'Could not compute explanation for this run.'}
+                    </span>
+                  </div>
+                ) : explanationQuery.data ? (
+                  <WhyThisScorePanel contributions={explanationQuery.data.contributions} compact />
+                ) : null}
+              </section>
+            )}
 
             <div className="pagination-row">
               <p className="muted">

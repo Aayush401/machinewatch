@@ -3,8 +3,15 @@ import { ArrowLeft, ChevronDown, ChevronRight, Download, Trash2 } from 'lucide-r
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 
-import { ApiClientError, deleteBatch, downloadCsvWithAuth, fetchBatchDetail } from '../api/client'
+import {
+  ApiClientError,
+  deleteBatch,
+  downloadCsvWithAuth,
+  fetchBatchDetail,
+  fetchPredictionExplanation,
+} from '../api/client'
 import { RiskBadge } from '../components/RiskBadge'
+import { WhyThisScorePanel } from '../components/WhyThisScorePanel'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import type { RiskBand } from '../types/api'
 
@@ -26,6 +33,14 @@ export function BatchDetailPage() {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+
+  const explanationQuery = useQuery({
+    queryKey: ['prediction-explanation', selectedRunId],
+    queryFn: () => fetchPredictionExplanation(selectedRunId!),
+    enabled: Boolean(selectedRunId),
+    retry: 1,
+  })
 
   const alertParam = alertFilter === 'all' ? undefined : alertFilter === 'true'
   const riskParam = riskFilter === 'all' ? undefined : (riskFilter as RiskBand)
@@ -377,6 +392,7 @@ export function BatchDetailPage() {
                     <th scope="col">Power (W)</th>
                     <th scope="col">ΔT (K)</th>
                     <th scope="col">Wear (min)</th>
+                    <th scope="col">Explain</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -394,11 +410,65 @@ export function BatchDetailPage() {
                       <td className="mono">{row.derived_features.power_w.toFixed(1)}</td>
                       <td className="mono">{row.derived_features.temp_diff_k.toFixed(1)}</td>
                       <td className="mono">{row.tool_wear_min}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className={
+                            selectedRunId === row.id
+                              ? 'btn btn-primary btn-sm'
+                              : 'btn btn-secondary btn-sm'
+                          }
+                          aria-pressed={selectedRunId === row.id}
+                          onClick={() =>
+                            setSelectedRunId((prev) => (prev === row.id ? null : row.id))
+                          }
+                        >
+                          Why?
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+
+            {selectedRunId && (
+              <section
+                className="why-panel"
+                role="region"
+                aria-label="Batch row explanation"
+                aria-live="polite"
+              >
+                <div className="card-header-row" style={{ marginBottom: 'var(--space-2)' }}>
+                  <h2 style={{ fontSize: 'var(--text-base)' }}>
+                    Explanation for row <span className="mono">{selectedRunId.slice(0, 8)}</span>
+                  </h2>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setSelectedRunId(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+                {explanationQuery.isLoading ? (
+                  <div className="skeleton-stack" aria-busy="true">
+                    <div className="skeleton-line" />
+                    <div className="skeleton-line" />
+                  </div>
+                ) : explanationQuery.isError ? (
+                  <div className="banner banner-error" role="alert">
+                    <span>
+                      {explanationQuery.error instanceof ApiClientError
+                        ? explanationQuery.error.message
+                        : 'Could not compute explanation for this row.'}
+                    </span>
+                  </div>
+                ) : explanationQuery.data ? (
+                  <WhyThisScorePanel contributions={explanationQuery.data.contributions} compact />
+                ) : null}
+              </section>
+            )}
 
             <div className="pagination-row">
               <p className="muted">

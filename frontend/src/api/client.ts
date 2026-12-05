@@ -7,6 +7,8 @@ import type {
   DashboardSummaryResponse,
   MachineListResponse,
   ModelMetadataResponse,
+  MonitoringSummaryResponse,
+  PredictionExplanationResponse,
   PredictionPageResponse,
   PredictionRecord,
   PredictPayload,
@@ -379,6 +381,24 @@ export async function downloadCsvWithAuth(path: string, fallbackFilename: string
 export function fetchDashboardSummary(days: 7 | 30 | 90): Promise<DashboardSummaryResponse> {
   const search = new URLSearchParams({ days: String(days) })
   return apiFetch<DashboardSummaryResponse>(`/api/v1/dashboard/summary?${search.toString()}`, {
+    method: 'GET',
+  })
+}
+
+export function fetchPredictionExplanation(
+  predictionId: string,
+): Promise<PredictionExplanationResponse> {
+  return apiFetch<PredictionExplanationResponse>(
+    `/api/v1/predictions/${predictionId}/explanation`,
+    {
+      method: 'GET',
+    },
+  )
+}
+
+export function fetchMonitoringSummary(days: 7 | 30 | 90): Promise<MonitoringSummaryResponse> {
+  const search = new URLSearchParams({ days: String(days) })
+  return apiFetch<MonitoringSummaryResponse>(`/api/v1/monitoring/summary?${search.toString()}`, {
     method: 'GET',
   })
 }

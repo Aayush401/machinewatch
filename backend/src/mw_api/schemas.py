@@ -9,7 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from mw_api.security import normalize_username, validate_password_policy
-from mw_ml.schema import DerivedFeatures, RunInput
+from mw_ml.schema import DerivedFeatures, PredictionContributions, RunInput
 
 
 class RegisterRequest(BaseModel):
@@ -120,6 +120,7 @@ class PredictionResponse(BaseModel):
     threshold_used: float
     warnings: dict[str, str]
     derived_features: DerivedFeatures
+    contributions: PredictionContributions | None = None
 
 
 class BatchRowError(BaseModel):
@@ -211,6 +212,7 @@ class SimulateResponse(BaseModel):
     model_version: str
     warnings: dict[str, str]
     derived_features: DerivedFeatures
+    contributions: PredictionContributions
 
 
 class PredictionPageResponse(BaseModel):
@@ -278,8 +280,67 @@ class ModelSummary(BaseModel):
     validation_threshold_grid: list[ValidationThresholdEntry]
 
 
+class PermutationImportanceItem(BaseModel):
+    """Offline validation PR-AUC drop for one raw input feature (20 repeats, seed 0)."""
+
+    feature: str
+    raw_column: str
+    label: str
+    pr_auc_drop_mean: float
+    pr_auc_drop_std: float
+
+
+class TreeShapImportanceItem(BaseModel):
+    """Offline mean absolute LightGBM TreeSHAP log-odds contribution per model feature."""
+
+    feature: str
+    label: str
+    mean_abs_contribution: float
+    mean_signed_contribution: float
+
+
+class GlobalImportanceSummary(BaseModel):
+    """Offline global feature importance tables parsed from reference_stats.json."""
+
+    units: Literal["log-odds"] = "log-odds"
+    baseline_pr_auc: float
+    n_repeats: int
+    seed: int
+    val_rows: int
+    permutation_importance: list[PermutationImportanceItem]
+    mean_abs_treeshap: list[TreeShapImportanceItem]
+
+
+class RobustnessScenarioResult(BaseModel):
+    """Validation performance under a single fixed covariate shift scenario."""
+
+    scenario: str
+    label: str
+    description: str
+    pr_auc: float
+    recall: float
+    precision: float
+    alert_rate: float
+    tp: int
+    fp: int
+    fn: int
+    tn: int
+    delta_pr_auc: float
+    delta_recall: float
+    delta_precision: float
+
+
+class RobustnessSummary(BaseModel):
+    """Offline validation robustness table evaluated at the adopted operating threshold."""
+
+    threshold: float
+    val_rows: int
+    val_failures: int
+    scenarios: list[RobustnessScenarioResult]
+
+
 class ModelMetadataResponse(BaseModel):
-    """Active model metadata, thresholds, locked test metrics, and synthetic-data caveat."""
+    """Active model metadata, thresholds, locked test metrics, and offline explanations."""
 
     version: str
     feature_set: str
@@ -288,6 +349,81 @@ class ModelMetadataResponse(BaseModel):
     headline_test_metrics: dict[str, Any]
     caveat: str
     summary: ModelSummary
+    global_importance: GlobalImportanceSummary
+    robustness: RobustnessSummary
+    docs: str
+
+
+class PredictionExplanationResponse(BaseModel):
+    """Recomputed per-prediction TreeSHAP explanation response."""
+
+    prediction_id: uuid.UUID
+    model_version: str
+    failure_probability: float
+    alert: bool
+    risk_band: Literal["low", "medium", "high"]
+    threshold_used: float
+    contributions: PredictionContributions
+
+
+class MonitoringFeatureDrift(BaseModel):
+    """Per-raw-input train-vs-recent bin proportions and PSI status."""
+
+    feature: str
+    label: str
+    kind: Literal["categorical", "numeric_quantile"]
+    bin_labels: list[str]
+    train_proportions: list[float]
+    recent_proportions: list[float]
+    recent_counts: list[int]
+    psi: float | None
+    status: Literal["stable", "moderate shift", "large shift"] | None
+
+
+class MonitoringHistogramBin(BaseModel):
+    """Prediction probability distribution bin compared against validation reference."""
+
+    bin_start: float
+    bin_end: float
+    label: str
+    recent_count: int
+    recent_proportion: float
+    validation_proportion: float
+
+
+class MonitoringAlertRateComparison(BaseModel):
+    """Recent alert rate compared against validation reference alert rate."""
+
+    recent_alerts: int
+    recent_alert_rate: float
+    validation_alert_rate: float
+    difference: float
+
+
+class MonitoringDailyMeanPoint(BaseModel):
+    """UTC day mean predicted probability and run count for monitoring timeline."""
+
+    date: str
+    runs: int
+    mean_probability: float
+
+
+class MonitoringSummaryResponse(BaseModel):
+    """SQL-aggregated per-user input & score drift summary against frozen reference artifacts."""
+
+    run_count: int
+    insufficient_data: bool
+    min_samples_required: int = 30
+    insufficient_data_reason: str | None = None
+    period_days: int
+    timezone: Literal["UTC"] = "UTC"
+    psi_thresholds_note: str
+    features: list[MonitoringFeatureDrift]
+    prediction_distribution: list[MonitoringHistogramBin]
+    alert_rate: MonitoringAlertRateComparison
+    daily_mean_probability: list[MonitoringDailyMeanPoint]
+    generated_at: datetime
+    model_version: str
 
 
 class ErrorBody(BaseModel):

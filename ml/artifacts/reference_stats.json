@@ -1,0 +1,712 @@
+{
+  "schema_version": 1,
+  "model_version": "lgbm-physics-v1",
+  "generated_at": "2026-12-05T14:58:34.438211+00:00",
+  "splits_used": {
+    "train_rows": 6000,
+    "val_rows": 2000,
+    "val_failures": 45,
+    "test_set_touched": false
+  },
+  "sanity_check": {
+    "n_rows_checked": 1000,
+    "tolerance": 1e-06,
+    "max_raw_score_diff": 2.6645352591003757e-14,
+    "max_probability_diff": 0.0,
+    "passed": true
+  },
+  "global_importance": {
+    "units": "log-odds",
+    "permutation_importance": {
+      "metric": "pr_auc",
+      "baseline_pr_auc": 0.8128375101108785,
+      "n_repeats": 20,
+      "seed": 0,
+      "n_rows": 2000,
+      "features": [
+        {
+          "feature": "torque_nm",
+          "raw_column": "Torque [Nm]",
+          "label": "Torque [Nm]",
+          "pr_auc_drop_mean": 0.7722396021037597,
+          "pr_auc_drop_std": 0.008911629810590349
+        },
+        {
+          "feature": "tool_wear_min",
+          "raw_column": "Tool wear [min]",
+          "label": "Tool wear [min]",
+          "pr_auc_drop_mean": 0.3925860212609142,
+          "pr_auc_drop_std": 0.03941950231429986
+        },
+        {
+          "feature": "rotational_speed_rpm",
+          "raw_column": "Rotational speed [rpm]",
+          "label": "Rotational speed [rpm]",
+          "pr_auc_drop_mean": 0.3158563624079607,
+          "pr_auc_drop_std": 0.030668555674396646
+        },
+        {
+          "feature": "air_temperature_k",
+          "raw_column": "Air temperature [K]",
+          "label": "Air temperature [K]",
+          "pr_auc_drop_mean": 0.07212670427968311,
+          "pr_auc_drop_std": 0.03289124522854612
+        },
+        {
+          "feature": "process_temperature_k",
+          "raw_column": "Process temperature [K]",
+          "label": "Process temperature [K]",
+          "pr_auc_drop_mean": 0.059375842160590574,
+          "pr_auc_drop_std": 0.02650132839339272
+        },
+        {
+          "feature": "type",
+          "raw_column": "Type",
+          "label": "Machine type (L/M/H)",
+          "pr_auc_drop_mean": 0.0207409683391921,
+          "pr_auc_drop_std": 0.01475165774940965
+        }
+      ]
+    },
+    "mean_abs_treeshap": [
+      {
+        "feature": "torque_nm",
+        "label": "Torque [Nm]",
+        "mean_abs_contribution": 0.6884446417833279,
+        "mean_signed_contribution": 0.0312895203133239
+      },
+      {
+        "feature": "rotational_speed_rpm",
+        "label": "Rotational speed [rpm]",
+        "mean_abs_contribution": 0.6527553224765953,
+        "mean_signed_contribution": 0.05249467522321291
+      },
+      {
+        "feature": "temp_diff_k",
+        "label": "Temp gradient (\u0394T) [K]",
+        "mean_abs_contribution": 0.6112318273594092,
+        "mean_signed_contribution": -0.10488239852443498
+      },
+      {
+        "feature": "tool_wear_min",
+        "label": "Tool wear [min]",
+        "mean_abs_contribution": 0.5759387217940758,
+        "mean_signed_contribution": -0.03079307570672214
+      },
+      {
+        "feature": "process_temperature_k",
+        "label": "Process temperature [K]",
+        "mean_abs_contribution": 0.47149070057724524,
+        "mean_signed_contribution": 0.33711941816083885
+      },
+      {
+        "feature": "power_w",
+        "label": "Mechanical power [W]",
+        "mean_abs_contribution": 0.4533777136141987,
+        "mean_signed_contribution": -0.07934911727143058
+      },
+      {
+        "feature": "air_temperature_k",
+        "label": "Air temperature [K]",
+        "mean_abs_contribution": 0.42782065313051704,
+        "mean_signed_contribution": -0.25861007551767584
+      },
+      {
+        "feature": "wear_x_torque",
+        "label": "Wear \u00d7 Torque [min\u00b7Nm]",
+        "mean_abs_contribution": 0.3896989773575449,
+        "mean_signed_contribution": -0.07013474013902363
+      },
+      {
+        "feature": "type_L",
+        "label": "Machine type L",
+        "mean_abs_contribution": 0.2565266855019868,
+        "mean_signed_contribution": -0.004769554897794616
+      },
+      {
+        "feature": "type_M",
+        "label": "Machine type M",
+        "mean_abs_contribution": 0.07982535555145413,
+        "mean_signed_contribution": 0.0014479932312277443
+      },
+      {
+        "feature": "type_H",
+        "label": "Machine type H",
+        "mean_abs_contribution": 0.02224787801998075,
+        "mean_signed_contribution": -0.0011544905032111754
+      }
+    ]
+  },
+  "train_input_distributions": {
+    "type": {
+      "feature": "type",
+      "raw_column": "Type",
+      "label": "Machine type (L/M/H)",
+      "kind": "categorical",
+      "categories": [
+        "L",
+        "M",
+        "H"
+      ],
+      "bin_labels": [
+        "L",
+        "M",
+        "H"
+      ],
+      "train_counts": [
+        3608,
+        1791,
+        601
+      ],
+      "train_proportions": [
+        0.6013333333333334,
+        0.2985,
+        0.10016666666666667
+      ]
+    },
+    "air_temperature_k": {
+      "feature": "air_temperature_k",
+      "raw_column": "Air temperature [K]",
+      "label": "Air temperature [K]",
+      "kind": "numeric_quantile",
+      "interior_edges": [
+        297.4,
+        298.0,
+        298.77,
+        299.3,
+        300.4,
+        301.5,
+        302.1,
+        302.5,
+        303.4
+      ],
+      "bin_edges": [
+        "-inf",
+        297.4,
+        298.0,
+        298.77,
+        299.3,
+        300.4,
+        301.5,
+        302.1,
+        302.5,
+        303.4,
+        "+inf"
+      ],
+      "bin_labels": [
+        "< 297.4",
+        "[297.4, 298)",
+        "[298, 298.77)",
+        "[298.77, 299.3)",
+        "[299.3, 300.4)",
+        "[300.4, 301.5)",
+        "[301.5, 302.1)",
+        "[302.1, 302.5)",
+        "[302.5, 303.4)",
+        ">= 303.4"
+      ],
+      "train_counts": [
+        549,
+        536,
+        715,
+        515,
+        670,
+        576,
+        570,
+        608,
+        626,
+        635
+      ],
+      "train_proportions": [
+        0.0915,
+        0.08933333333333333,
+        0.11916666666666667,
+        0.08583333333333333,
+        0.11166666666666666,
+        0.096,
+        0.095,
+        0.10133333333333333,
+        0.10433333333333333,
+        0.10583333333333333
+      ]
+    },
+    "process_temperature_k": {
+      "feature": "process_temperature_k",
+      "raw_column": "Process temperature [K]",
+      "label": "Process temperature [K]",
+      "kind": "numeric_quantile",
+      "interior_edges": [
+        307.8,
+        308.4,
+        308.9,
+        309.3,
+        309.7,
+        310.4,
+        310.9,
+        311.4,
+        312.3
+      ],
+      "bin_edges": [
+        "-inf",
+        307.8,
+        308.4,
+        308.9,
+        309.3,
+        309.7,
+        310.4,
+        310.9,
+        311.4,
+        312.3,
+        "+inf"
+      ],
+      "bin_labels": [
+        "< 307.8",
+        "[307.8, 308.4)",
+        "[308.4, 308.9)",
+        "[308.9, 309.3)",
+        "[309.3, 309.7)",
+        "[309.7, 310.4)",
+        "[310.4, 310.9)",
+        "[310.9, 311.4)",
+        "[311.4, 312.3)",
+        ">= 312.3"
+      ],
+      "train_counts": [
+        499,
+        615,
+        648,
+        566,
+        590,
+        633,
+        590,
+        603,
+        608,
+        648
+      ],
+      "train_proportions": [
+        0.08316666666666667,
+        0.1025,
+        0.108,
+        0.09433333333333334,
+        0.09833333333333333,
+        0.1055,
+        0.09833333333333333,
+        0.1005,
+        0.10133333333333333,
+        0.108
+      ]
+    },
+    "rotational_speed_rpm": {
+      "feature": "rotational_speed_rpm",
+      "raw_column": "Rotational speed [rpm]",
+      "label": "Rotational speed [rpm]",
+      "kind": "numeric_quantile",
+      "interior_edges": [
+        1363.9,
+        1405.0,
+        1438.0,
+        1469.0,
+        1504.0,
+        1542.0,
+        1586.0,
+        1643.0,
+        1748.0
+      ],
+      "bin_edges": [
+        "-inf",
+        1363.9,
+        1405.0,
+        1438.0,
+        1469.0,
+        1504.0,
+        1542.0,
+        1586.0,
+        1643.0,
+        1748.0,
+        "+inf"
+      ],
+      "bin_labels": [
+        "< 1363.9",
+        "[1363.9, 1405)",
+        "[1405, 1438)",
+        "[1438, 1469)",
+        "[1469, 1504)",
+        "[1504, 1542)",
+        "[1542, 1586)",
+        "[1586, 1643)",
+        "[1643, 1748)",
+        ">= 1748"
+      ],
+      "train_counts": [
+        600,
+        586,
+        594,
+        610,
+        607,
+        585,
+        607,
+        608,
+        600,
+        603
+      ],
+      "train_proportions": [
+        0.1,
+        0.09766666666666667,
+        0.099,
+        0.10166666666666667,
+        0.10116666666666667,
+        0.0975,
+        0.10116666666666667,
+        0.10133333333333333,
+        0.1,
+        0.1005
+      ]
+    },
+    "torque_nm": {
+      "feature": "torque_nm",
+      "raw_column": "Torque [Nm]",
+      "label": "Torque [Nm]",
+      "kind": "numeric_quantile",
+      "interior_edges": [
+        27.19,
+        31.6,
+        34.8,
+        37.4,
+        40.0,
+        42.7,
+        45.4,
+        48.3,
+        52.5
+      ],
+      "bin_edges": [
+        "-inf",
+        27.19,
+        31.6,
+        34.8,
+        37.4,
+        40.0,
+        42.7,
+        45.4,
+        48.3,
+        52.5,
+        "+inf"
+      ],
+      "bin_labels": [
+        "< 27.19",
+        "[27.19, 31.6)",
+        "[31.6, 34.8)",
+        "[34.8, 37.4)",
+        "[37.4, 40)",
+        "[40, 42.7)",
+        "[42.7, 45.4)",
+        "[45.4, 48.3)",
+        "[48.3, 52.5)",
+        ">= 52.5"
+      ],
+      "train_counts": [
+        600,
+        591,
+        600,
+        593,
+        593,
+        615,
+        602,
+        599,
+        600,
+        607
+      ],
+      "train_proportions": [
+        0.1,
+        0.0985,
+        0.1,
+        0.09883333333333333,
+        0.09883333333333333,
+        0.1025,
+        0.10033333333333333,
+        0.09983333333333333,
+        0.1,
+        0.10116666666666667
+      ]
+    },
+    "tool_wear_min": {
+      "feature": "tool_wear_min",
+      "raw_column": "Tool wear [min]",
+      "label": "Tool wear [min]",
+      "kind": "numeric_quantile",
+      "interior_edges": [
+        20.0,
+        42.8,
+        65.0,
+        87.0,
+        109.0,
+        130.0,
+        153.0,
+        175.0,
+        197.0
+      ],
+      "bin_edges": [
+        "-inf",
+        20.0,
+        42.8,
+        65.0,
+        87.0,
+        109.0,
+        130.0,
+        153.0,
+        175.0,
+        197.0,
+        "+inf"
+      ],
+      "bin_labels": [
+        "< 20",
+        "[20, 42.8)",
+        "[42.8, 65)",
+        "[65, 87)",
+        "[87, 109)",
+        "[109, 130)",
+        "[130, 153)",
+        "[153, 175)",
+        "[175, 197)",
+        ">= 197"
+      ],
+      "train_counts": [
+        569,
+        631,
+        594,
+        593,
+        593,
+        592,
+        626,
+        598,
+        601,
+        603
+      ],
+      "train_proportions": [
+        0.09483333333333334,
+        0.10516666666666667,
+        0.099,
+        0.09883333333333333,
+        0.09883333333333333,
+        0.09866666666666667,
+        0.10433333333333333,
+        0.09966666666666667,
+        0.10016666666666667,
+        0.1005
+      ]
+    }
+  },
+  "validation_prediction_distribution": {
+    "n_rows": 2000,
+    "n_failures": 45,
+    "threshold": 0.33049042460784406,
+    "alert_rate": 0.0185,
+    "mean_probability": 0.019609883545596646,
+    "probability_histogram": [
+      {
+        "bin_start": 0.0,
+        "bin_end": 0.1,
+        "label": "0-10%",
+        "count": 1952,
+        "proportion": 0.976
+      },
+      {
+        "bin_start": 0.1,
+        "bin_end": 0.2,
+        "label": "10-20%",
+        "count": 8,
+        "proportion": 0.004
+      },
+      {
+        "bin_start": 0.2,
+        "bin_end": 0.3,
+        "label": "20-30%",
+        "count": 2,
+        "proportion": 0.001
+      },
+      {
+        "bin_start": 0.3,
+        "bin_end": 0.4,
+        "label": "30-40%",
+        "count": 3,
+        "proportion": 0.0015
+      },
+      {
+        "bin_start": 0.4,
+        "bin_end": 0.5,
+        "label": "40-50%",
+        "count": 0,
+        "proportion": 0.0
+      },
+      {
+        "bin_start": 0.5,
+        "bin_end": 0.6,
+        "label": "50-60%",
+        "count": 1,
+        "proportion": 0.0005
+      },
+      {
+        "bin_start": 0.6,
+        "bin_end": 0.7,
+        "label": "60-70%",
+        "count": 2,
+        "proportion": 0.001
+      },
+      {
+        "bin_start": 0.7,
+        "bin_end": 0.8,
+        "label": "70-80%",
+        "count": 0,
+        "proportion": 0.0
+      },
+      {
+        "bin_start": 0.8,
+        "bin_end": 0.9,
+        "label": "80-90%",
+        "count": 1,
+        "proportion": 0.0005
+      },
+      {
+        "bin_start": 0.9,
+        "bin_end": 1.0,
+        "label": "90-100%",
+        "count": 31,
+        "proportion": 0.0155
+      }
+    ]
+  },
+  "robustness_checks": {
+    "threshold": 0.33049042460784406,
+    "val_rows": 2000,
+    "val_failures": 45,
+    "scenarios": [
+      {
+        "scenario": "unshifted",
+        "label": "Unshifted validation baseline",
+        "description": "No covariate shift",
+        "pr_auc": 0.8128375101108785,
+        "recall": 0.7555555555555555,
+        "precision": 0.918918918918919,
+        "alert_rate": 0.0185,
+        "tp": 34,
+        "fp": 3,
+        "fn": 11,
+        "tn": 1952,
+        "delta_pr_auc": 0.0,
+        "delta_recall": 0.0,
+        "delta_precision": 0.0
+      },
+      {
+        "scenario": "air_temp_plus_2k",
+        "label": "Air temperature +2 K",
+        "description": "Air temperature [K] shifted +2.0 K",
+        "pr_auc": 0.41106534099510317,
+        "recall": 0.7555555555555555,
+        "precision": 0.16666666666666666,
+        "alert_rate": 0.102,
+        "tp": 34,
+        "fp": 170,
+        "fn": 11,
+        "tn": 1785,
+        "delta_pr_auc": -0.4017721691157753,
+        "delta_recall": 0.0,
+        "delta_precision": -0.7522522522522523
+      },
+      {
+        "scenario": "process_temp_plus_2k",
+        "label": "Process temperature +2 K",
+        "description": "Process temperature [K] shifted +2.0 K",
+        "pr_auc": 0.7796716586458744,
+        "recall": 0.7555555555555555,
+        "precision": 0.8717948717948718,
+        "alert_rate": 0.0195,
+        "tp": 34,
+        "fp": 5,
+        "fn": 11,
+        "tn": 1950,
+        "delta_pr_auc": -0.03316585146500406,
+        "delta_recall": 0.0,
+        "delta_precision": -0.047124047124047164
+      },
+      {
+        "scenario": "torque_plus_10pct",
+        "label": "Torque +10%",
+        "description": "Torque [Nm] scaled x1.10",
+        "pr_auc": 0.5062754520707261,
+        "recall": 0.6888888888888889,
+        "precision": 0.248,
+        "alert_rate": 0.0625,
+        "tp": 31,
+        "fp": 94,
+        "fn": 14,
+        "tn": 1861,
+        "delta_pr_auc": -0.30656205804015235,
+        "delta_recall": -0.06666666666666665,
+        "delta_precision": -0.670918918918919
+      },
+      {
+        "scenario": "torque_minus_10pct",
+        "label": "Torque -10%",
+        "description": "Torque [Nm] scaled x0.90",
+        "pr_auc": 0.2220153655385938,
+        "recall": 0.26666666666666666,
+        "precision": 0.4,
+        "alert_rate": 0.015,
+        "tp": 12,
+        "fp": 18,
+        "fn": 33,
+        "tn": 1937,
+        "delta_pr_auc": -0.5908221445722847,
+        "delta_recall": -0.4888888888888889,
+        "delta_precision": -0.518918918918919
+      },
+      {
+        "scenario": "rpm_plus_10pct",
+        "label": "Rotational speed +10%",
+        "description": "Rotational speed [rpm] scaled x1.10",
+        "pr_auc": 0.5522451520261434,
+        "recall": 0.6666666666666666,
+        "precision": 0.3125,
+        "alert_rate": 0.048,
+        "tp": 30,
+        "fp": 66,
+        "fn": 15,
+        "tn": 1889,
+        "delta_pr_auc": -0.260592358084735,
+        "delta_recall": -0.0888888888888889,
+        "delta_precision": -0.606418918918919
+      },
+      {
+        "scenario": "tool_wear_plus_20pct",
+        "label": "Tool wear +20%",
+        "description": "Tool wear [min] scaled x1.20",
+        "pr_auc": 0.595048452433367,
+        "recall": 0.8888888888888888,
+        "precision": 0.22988505747126436,
+        "alert_rate": 0.087,
+        "tp": 40,
+        "fp": 134,
+        "fn": 5,
+        "tn": 1821,
+        "delta_pr_auc": -0.21778905767751144,
+        "delta_recall": 0.1333333333333333,
+        "delta_precision": -0.6890338614476545
+      },
+      {
+        "scenario": "all_small_shifts",
+        "label": "Combined small shifts",
+        "description": "Air +2 K, Process +2 K, Torque +10%, Speed +10%, Tool wear +20%",
+        "pr_auc": 0.3832979517285917,
+        "recall": 0.8,
+        "precision": 0.08071748878923767,
+        "alert_rate": 0.223,
+        "tp": 36,
+        "fp": 410,
+        "fn": 9,
+        "tn": 1545,
+        "delta_pr_auc": -0.42953955838228675,
+        "delta_recall": 0.04444444444444451,
+        "delta_precision": -0.8382014301296813
+      }
+    ]
+  }
+}

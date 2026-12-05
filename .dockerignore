@@ -20,6 +20,7 @@ ml/**
 !ml/artifacts/
 !ml/artifacts/model.joblib
 !ml/artifacts/model_manifest.json
+!ml/artifacts/reference_stats.json
 
 # Explicit defense-in-depth exclusions
 .env

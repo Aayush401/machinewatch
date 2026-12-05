@@ -37,6 +37,9 @@ const BatchDetailPage = lazy(() =>
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
 )
+const MonitoringPage = lazy(() =>
+  import('./pages/MonitoringPage').then((m) => ({ default: m.MonitoringPage })),
+)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -148,6 +151,16 @@ export function App() {
                   <RequireAuth>
                     <Suspense fallback={<RouteFallback />}>
                       <BatchDetailPage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/monitoring"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <MonitoringPage />
                     </Suspense>
                   </RequireAuth>
                 }

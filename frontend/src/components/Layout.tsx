@@ -24,6 +24,7 @@ const NAV_ITEMS = [
   { to: '/score', label: 'Log a run', end: false, authOnly: false },
   { to: '/history', label: 'History', end: false, authOnly: false },
   { to: '/batches', label: 'Batches', end: false, authOnly: true },
+  { to: '/monitoring', label: 'Monitoring', end: false, authOnly: true },
   { to: '/model', label: 'Model', end: false, authOnly: false },
 ] as const
 

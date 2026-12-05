@@ -119,9 +119,10 @@ def _auth_header(client: TestClient, username: str = "tester_one") -> dict[str, 
 
 
 def test_alembic_downgrade_upgrade_round_trip(test_db_url: str, db_engine: Engine) -> None:
-    _ = db_engine
+    connect_with_retry(db_engine, max_attempts=3)
     cfg = _make_alembic_config(test_db_url)
     command.downgrade(cfg, "0001_initial_schema")
+    connect_with_retry(db_engine, max_attempts=3)
     with db_engine.connect() as conn:
         tables_v1 = {
             row[0]
