@@ -12,6 +12,7 @@
 *.pt
 *.pkl
 *.joblib
+!ml/artifacts/model.joblib
 
 # Frontend / build
 node_modules/

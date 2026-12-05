@@ -31,3 +31,10 @@ Record key technical and product decisions here.
 - **Context**: `data/processed/val.csv` (`UDI` 6001–8000) contains only `45` failures out of `2000` rows.
 - **Decision**: Use `val.csv` strictly as a one-time confirmation gate against the Stage 2 baseline (`0.3688` PR-AUC) and for Stage 5 threshold calibration, rather than for iterative tuning.
 - **Consequences**: Small validation differences (a few percentage points) are treated as sampling noise rather than grounds for re-selection.
+
+### ADR-004 — Commit Fitted Deployment Model Artifact (`ml/artifacts/model.joblib`)
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: Deviation from the no-weights rule: 0.4 MB model committed deliberately for deployment; integrity protected by sha256 in manifest.
+- **Decision**: Copy the train-only fitted pipeline (`models/selected_model.joblib`) to `ml/artifacts/model.joblib` with a targeted `.gitignore` exception (`!ml/artifacts/model.joblib`, keeping all other `*.joblib` files ignored) and record its SHA-256 digest and metadata in `ml/artifacts/model_manifest.json`.
+- **Consequences**: Enables reproducible, self-contained inference and integrity verification before deserializing `joblib` without retraining or exposing `val.csv`/`test.csv`.
