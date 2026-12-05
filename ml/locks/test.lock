@@ -1,0 +1,15 @@
+{
+  "locked": true,
+  "model": "lgbm",
+  "feature_set": "PHYSICS",
+  "adopted_version": "uncalibrated",
+  "primary_threshold": 0.33049042460784406,
+  "n_test": 2000,
+  "test_failures": 39,
+  "test_pr_auc": 0.7348878933339963,
+  "test_roc_auc": 0.9392643732266376,
+  "test_brier": 0.009066966624518894,
+  "test_ece": 0.00898101705995304,
+  "test_recall": 0.717948717948718,
+  "test_precision": 0.7
+}

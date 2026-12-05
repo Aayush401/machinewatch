@@ -5,8 +5,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mw_ml.choose_threshold import evaluate_calibration_and_thresholds, select_cost_thresholds
 from mw_ml.choose_threshold import main as choose_threshold_main
-from mw_ml.choose_threshold import select_cost_thresholds
+from mw_ml.final_test import LockedTestError, format_test_results_markdown, run_final_test
+from mw_ml.final_test import main as final_test_main
 from mw_ml.metrics import compute_ece_and_reliability, moving_block_bootstrap_ci
 
 
@@ -132,3 +134,87 @@ def test_select_cost_thresholds_and_cli(tmp_path: Path) -> None:
     assert payload["adopted_version"] in {"calibrated", "uncalibrated"}
     assert "platt_a" in payload["calibration"]
     assert set(payload["thresholds_uncalibrated"].keys()) == {"5", "10", "20"}
+
+
+def _make_synthetic_test_with_modes(n_rows: int, seed: int, *, udi_start: int = 8001) -> pd.DataFrame:
+    df = _make_synthetic_df(n_rows, seed=seed)
+    df["UDI"] = np.arange(udi_start, udi_start + n_rows)
+    df["TWF"] = 0
+    df["HDF"] = 0
+    df["PWF"] = 0
+    df["OSF"] = 0
+    df["RNF"] = 0
+    fail_idx = np.flatnonzero(df["Machine failure"].to_numpy() == 1)
+    for pos, idx in enumerate(fail_idx):
+        mode = ("TWF", "HDF", "PWF", "OSF", "RNF", None)[pos % 6]
+        if mode is not None:
+            df.loc[idx, mode] = 1
+    return df
+
+
+def test_final_test_creates_lock_figures_and_refuses_rerun(tmp_path: Path) -> None:
+    train_df = _make_synthetic_df(120, seed=1)
+    val_df = _make_synthetic_df(60, seed=2)
+    test_df = _make_synthetic_test_with_modes(80, seed=3)
+
+    selected_cfg = {
+        "model": "logreg",
+        "feature_set": "PHYSICS",
+        "seed": 0,
+        "params": {"C": 1.0},
+    }
+    threshold_cfg, _ = evaluate_calibration_and_thresholds(
+        train_df,
+        val_df,
+        selected_config=selected_cfg,
+    )
+
+    lock_path = tmp_path / "test.lock"
+    figures_dir = tmp_path / "figures"
+
+    results, fig_paths = run_final_test(
+        train_df,
+        val_df,
+        test_df,
+        selected_config=selected_cfg,
+        threshold_config=threshold_cfg,
+        raw_path=None,
+        manifest_path=None,
+        lock_path=lock_path,
+        figures_dir=figures_dir,
+        bootstrap_block_length=10,
+        bootstrap_resamples=30,
+        bootstrap_seed=0,
+    )
+
+    assert lock_path.exists()
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["locked"] is True
+    assert len(results["model_table"]) == 5
+    assert len(results["cost_table"]) == 6
+    assert len(results["error_analysis"]["by_time_block"]) == 4
+    assert len(results["error_analysis"]["by_failure_mode"]) == 6
+    for path in fig_paths.values():
+        assert path.exists()
+
+    report = format_test_results_markdown(results)
+    assert "Stage 5 Locked Test Evaluation Results" in report
+    assert "Honest Reading" in report
+
+    with pytest.raises(LockedTestError, match="already ran and is locked"):
+        run_final_test(
+            train_df,
+            val_df,
+            test_df,
+            selected_config=selected_cfg,
+            threshold_config=threshold_cfg,
+            raw_path=None,
+            manifest_path=None,
+            lock_path=lock_path,
+            figures_dir=figures_dir,
+            bootstrap_block_length=10,
+            bootstrap_resamples=30,
+        )
+
+    # CLI entrypoint must also refuse immediately when lock exists.
+    with pytest.raises(LockedTestError, match="already ran and is locked"):
+        final_test_main(["--lock-path", str(lock_path)])
