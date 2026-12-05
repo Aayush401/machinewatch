@@ -26,6 +26,7 @@ from mw_ml.io import DEFAULT_TRAIN_PATH, load_train_only
 DEFAULT_MODEL_PATH = Path("ml/artifacts/model.joblib")
 DEFAULT_THRESHOLD_PATH = Path("ml/models/threshold.json")
 DEFAULT_TEST_RESULTS_PATH = Path("docs/TEST_RESULTS.md")
+DEFAULT_REFERENCE_STATS_PATH = Path("ml/artifacts/reference_stats.json")
 DEFAULT_MANIFEST_OUTPUT_PATH = Path("ml/artifacts/model_manifest.json")
 MODEL_VERSION = "lgbm-physics-v1"
 
@@ -150,6 +151,7 @@ def build_manifest_payload(
     train_path: Path = DEFAULT_TRAIN_PATH,
     threshold_path: Path = DEFAULT_THRESHOLD_PATH,
     test_results_path: Path = DEFAULT_TEST_RESULTS_PATH,
+    reference_stats_path: Path | None = DEFAULT_REFERENCE_STATS_PATH,
 ) -> dict[str, Any]:
     """Assemble the complete model manifest dictionary without reading val.csv or test.csv."""
     if not model_path.exists():
@@ -168,7 +170,7 @@ def build_manifest_payload(
         else threshold_cfg["thresholds_uncalibrated"]
     )
 
-    return {
+    payload: dict[str, Any] = {
         "model_version": MODEL_VERSION,
         "model_artifact": model_path.as_posix(),
         "sha256": compute_file_sha256(model_path),
@@ -194,6 +196,14 @@ def build_manifest_payload(
         "library_versions": get_installed_library_versions(),
         "test_metrics": headline_test_metrics,
     }
+    if reference_stats_path is not None:
+        if not reference_stats_path.exists():
+            raise FileNotFoundError(
+                f"Reference statistics file not found: {reference_stats_path}"
+            )
+        payload["reference_stats_artifact"] = reference_stats_path.as_posix()
+        payload["reference_stats_sha256"] = compute_file_sha256(reference_stats_path)
+    return payload
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -226,6 +236,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to locked test results markdown (default: {DEFAULT_TEST_RESULTS_PATH}).",
     )
     parser.add_argument(
+        "--reference-stats-path",
+        type=Path,
+        default=DEFAULT_REFERENCE_STATS_PATH,
+        help=f"Path to reference_stats.json to SHA-256 hash into manifest (default: {DEFAULT_REFERENCE_STATS_PATH}).",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=DEFAULT_MANIFEST_OUTPUT_PATH,
@@ -242,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         train_path=args.train_path,
         threshold_path=args.threshold_path,
         test_results_path=args.test_results_path,
+        reference_stats_path=args.reference_stats_path,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

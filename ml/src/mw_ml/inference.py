@@ -6,6 +6,7 @@ import hashlib
 import importlib.metadata
 import json
 import logging
+import math
 import sys
 import threading
 from collections.abc import Sequence
@@ -13,13 +14,17 @@ from pathlib import Path
 from typing import Any, Literal
 
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
 
-from mw_ml.features import build_model_input_frame
+from mw_ml.features import PHYSICS_FEATURE_COLUMNS, build_model_input_frame
 from mw_ml.schema import (
     MAX_BATCH_ROWS,
+    MODEL_FEATURE_LABELS,
     DerivedFeatures,
+    FeatureContribution,
+    PredictionContributions,
     PredictionResult,
     RunBatch,
     RunInput,
@@ -30,6 +35,8 @@ LOGGER = logging.getLogger(__name__)
 
 DEFAULT_MODEL_PATH = Path("ml/artifacts/model.joblib")
 DEFAULT_MANIFEST_PATH = Path("ml/artifacts/model_manifest.json")
+DEFAULT_REFERENCE_STATS_PATH = Path("ml/artifacts/reference_stats.json")
+TOP_CONTRIBUTION_COUNT = 6
 STRICT_MAJOR_MINOR_LIBS = ("lightgbm", "scikit-learn")
 ALL_CHECKED_LIBS = ("scikit-learn", "lightgbm", "numpy", "pandas", "joblib", "pydantic")
 
@@ -129,7 +136,9 @@ class Predictor:
         self._lock = threading.RLock()
         self.model_version = str(manifest["model_version"])
         self.feature_set = str(manifest.get("feature_set", "PHYSICS"))
+        self.feature_names = list(manifest.get("feature_names", PHYSICS_FEATURE_COLUMNS))
         self.threshold_used = float(manifest["thresholds"]["primary_threshold"])
+        self.threshold = self.threshold_used
         self.train_stats = dict(manifest.get("train_stats", {}))
 
     @classmethod
@@ -178,14 +187,76 @@ class Predictor:
         pipeline = joblib.load(model_path)
         return cls(pipeline=pipeline, manifest=manifest)
 
-    def predict_one(self, run: RunInput | dict[str, Any]) -> PredictionResult:
-        """Score a single validated RunInput and return probability, alert, risk band, and warnings."""
+    def transform_and_explain_matrix(
+        self,
+        features_df: pd.DataFrame,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return (transformed_X, pred_contrib_matrix, raw_scores) via the pipeline booster."""
+        preprocessor = self._pipeline.named_steps["preprocess"]
+        clf = self._pipeline.named_steps["clf"]
+        booster = clf.booster_
+        with self._lock:
+            transformed = preprocessor.transform(features_df)
+            transformed_arr = np.asarray(transformed, dtype=float)
+            contrib_raw = np.asarray(booster.predict(transformed_arr, pred_contrib=True), dtype=float)
+            raw_scores = np.asarray(booster.predict(transformed_arr, raw_score=True), dtype=float)
+        return transformed_arr, contrib_raw, raw_scores
+
+    @staticmethod
+    def sigmoid(raw_score: np.ndarray | float) -> np.ndarray | float:
+        """Logistic sigmoid matching LightGBM binary probability output."""
+        if isinstance(raw_score, np.ndarray):
+            return 1.0 / (1.0 + np.exp(-raw_score))
+        return 1.0 / (1.0 + math.exp(-float(raw_score)))
+
+    def _build_contributions(
+        self,
+        row_values: np.ndarray,
+        row_contrib: np.ndarray,
+        *,
+        top_k: int = TOP_CONTRIBUTION_COUNT,
+    ) -> PredictionContributions:
+        bias = float(row_contrib[-1])
+        items: list[FeatureContribution] = []
+        for idx, feat_name in enumerate(self.feature_names):
+            c_val = float(row_contrib[idx])
+            items.append(
+                FeatureContribution(
+                    name=feat_name,
+                    label=MODEL_FEATURE_LABELS.get(feat_name, feat_name),
+                    value=float(row_values[idx]),
+                    contribution=c_val,
+                    direction="raises risk" if c_val >= 0.0 else "lowers risk",
+                )
+            )
+        items.sort(key=lambda item: (-abs(item.contribution), item.name))
+        return PredictionContributions(
+            features=items[:top_k],
+            bias=bias,
+            units="log-odds",
+        )
+
+    def explain_one(self, run: RunInput | dict[str, Any]) -> PredictionContributions:
+        """Compute top 6 TreeSHAP log-odds contributions for one validated run."""
+        result = self.predict_one(run, include_contributions=True)
+        assert result.contributions is not None
+        return result.contributions
+
+    def predict_one(
+        self,
+        run: RunInput | dict[str, Any],
+        *,
+        include_contributions: bool = False,
+    ) -> PredictionResult:
+        """Score a single validated RunInput and return probability, alert, risk band, warnings, and contributions."""
         validated = run if isinstance(run, RunInput) else RunInput.model_validate(run)
-        return self.predict_batch([validated])[0]
+        return self.predict_batch([validated], include_contributions=include_contributions)[0]
 
     def predict_batch(
         self,
         runs: RunBatch | Sequence[RunInput | dict[str, Any]],
+        *,
+        include_contributions: bool = False,
     ) -> list[PredictionResult]:
         """Score a batch of up to 1000 runs deterministically using PHYSICS features.
 
@@ -218,6 +289,10 @@ class Predictor:
 
         with self._lock:
             probs = self._pipeline.predict_proba(features_df)[:, 1]
+            transformed_arr: np.ndarray | None = None
+            contrib_matrix: np.ndarray | None = None
+            if include_contributions:
+                transformed_arr, contrib_matrix, _ = self.transform_and_explain_matrix(features_df)
 
         results: list[PredictionResult] = []
         for idx, (run, prob_raw) in enumerate(zip(validated_runs, probs)):
@@ -230,6 +305,11 @@ class Predictor:
                 temp_diff_k=float(physics_df.iloc[idx]["temp_diff_k"]),
                 wear_x_torque=float(physics_df.iloc[idx]["wear_x_torque"]),
             )
+            contribs = (
+                self._build_contributions(transformed_arr[idx], contrib_matrix[idx])
+                if transformed_arr is not None and contrib_matrix is not None
+                else None
+            )
             results.append(
                 PredictionResult(
                     failure_probability=prob,
@@ -239,6 +319,28 @@ class Predictor:
                     model_version=self.model_version,
                     warnings=warnings,
                     derived_features=derived,
+                    contributions=contribs,
                 )
             )
         return results
+
+
+def verify_reference_stats(
+    manifest: dict[str, Any],
+    reference_stats_path: Path | str = DEFAULT_REFERENCE_STATS_PATH,
+) -> dict[str, Any]:
+    """Load reference_stats.json strictly verifying its SHA-256 against the manifest."""
+    path = Path(reference_stats_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Reference statistics file not found: {path}")
+
+    expected_sha = manifest.get("reference_stats_sha256")
+    if not expected_sha:
+        raise IntegrityError("Model manifest missing 'reference_stats_sha256'.")
+
+    actual_sha = _compute_sha256(path)
+    if actual_sha != str(expected_sha):
+        raise IntegrityError(
+            f"SHA-256 mismatch for '{path}': expected {expected_sha}, got {actual_sha}."
+        )
+    return json.loads(path.read_text(encoding="utf-8"))

@@ -54,6 +54,7 @@ def test_runtime_source_does_not_import_dev_or_training_packages() -> None:
         ROOT / "ml" / "src" / "mw_ml" / "__init__.py",
         ROOT / "ml" / "src" / "mw_ml" / "features.py",
         ROOT / "ml" / "src" / "mw_ml" / "inference.py",
+        ROOT / "ml" / "src" / "mw_ml" / "monitoring.py",
         ROOT / "ml" / "src" / "mw_ml" / "schema.py",
     ]
     for path in runtime_files:

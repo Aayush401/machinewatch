@@ -133,12 +133,14 @@ def parse_size_bytes(token: str) -> int:
     return int(round(val * scale[unit]))
 
 
-print("Sending 20 warm-up requests to POST /api/v1/simulate ...")
+print("Sending 20 warm-up requests to POST /api/v1/simulate (with TreeSHAP contributions) ...")
 for _ in range(20):
-    post_json("/api/v1/simulate", sim_payload)
+    warmup_body = post_json_body("/api/v1/simulate", sim_payload)
+    if "contributions" not in warmup_body or len(warmup_body["contributions"]["features"]) != 6:
+        raise RuntimeError(f"Expected 6 TreeSHAP contributions on /simulate, got: {warmup_body}")
 
 sim_latencies_ms: list[float] = []
-print("Sending 200 sequential timed requests to POST /api/v1/simulate ...")
+print("Sending 200 sequential timed requests to POST /api/v1/simulate (with contributions) ...")
 for _ in range(200):
     sim_latencies_ms.append(post_json("/api/v1/simulate", sim_payload))
 
@@ -259,6 +261,7 @@ results = {
     "image_size_mb": round(image_size_bytes / (1000**2), 2),
     "startup_seconds": startup_s,
     "warmup_requests": 20,
+    "simulate_includes_contributions": True,
     "timed_requests": len(sim_latencies_ms),
     "latency_median_ms": sim_median_ms,
     "latency_p95_ms": sim_p95_ms,
@@ -288,8 +291,8 @@ if summary_path:
             "|---|---|",
             f"| Image size | {results['image_size_mb']} MB ({results['image_size_bytes']} bytes) |",
             f"| Cold startup to `/ready` | {results['startup_seconds']} s |",
-            f"| `POST /api/v1/simulate` median (200 reqs) | {results['latency_median_ms']} ms |",
-            f"| `POST /api/v1/simulate` p95 (200 reqs) | {results['latency_p95_ms']} ms |",
+            f"| `POST /api/v1/simulate` (with contributions) median (200 reqs) | {results['latency_median_ms']} ms |",
+            f"| `POST /api/v1/simulate` (with contributions) p95 (200 reqs) | {results['latency_p95_ms']} ms |",
             f"| `POST /api/v1/auth/login` median (20 reqs) | {results['login_median_ms']} ms |",
             f"| `POST /api/v1/auth/login` p95 (20 reqs) | {results['login_p95_ms']} ms |",
             f"| 1,000-row batch upload (`scored_rows={results['batch_scored_rows']}`) | {results['batch_upload_seconds']} s |",

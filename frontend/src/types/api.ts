@@ -18,6 +18,20 @@ export interface DerivedFeatures {
   wear_x_torque: number
 }
 
+export interface FeatureContribution {
+  name: string
+  label: string
+  value: number
+  contribution: number
+  direction: 'raises risk' | 'lowers risk'
+}
+
+export interface PredictionContributions {
+  features: FeatureContribution[]
+  bias: number
+  units: 'log-odds'
+}
+
 export interface PredictionRecord {
   id: string
   created_at: string
@@ -36,6 +50,7 @@ export interface PredictionRecord {
   threshold_used: number
   warnings: Record<string, string>
   derived_features: DerivedFeatures
+  contributions?: PredictionContributions | null
 }
 
 export interface SimulatePayload {
@@ -55,6 +70,17 @@ export interface SimulateResponse {
   model_version: string
   warnings: Record<string, string>
   derived_features: DerivedFeatures
+  contributions: PredictionContributions
+}
+
+export interface PredictionExplanationResponse {
+  prediction_id: string
+  model_version: string
+  failure_probability: number
+  alert: boolean
+  risk_band: RiskBand
+  threshold_used: number
+  contributions: PredictionContributions
 }
 
 export interface PredictionPageResponse {
@@ -263,6 +289,55 @@ export interface ModelSummary {
   validation_threshold_grid: ValidationThresholdEntry[]
 }
 
+export interface PermutationImportanceItem {
+  feature: string
+  raw_column: string
+  label: string
+  pr_auc_drop_mean: number
+  pr_auc_drop_std: number
+}
+
+export interface TreeShapImportanceItem {
+  feature: string
+  label: string
+  mean_abs_contribution: number
+  mean_signed_contribution: number
+}
+
+export interface GlobalImportanceSummary {
+  units: 'log-odds'
+  baseline_pr_auc: number
+  n_repeats: number
+  seed: number
+  val_rows: number
+  permutation_importance: PermutationImportanceItem[]
+  mean_abs_treeshap: TreeShapImportanceItem[]
+}
+
+export interface RobustnessScenarioResult {
+  scenario: string
+  label: string
+  description: string
+  pr_auc: number
+  recall: number
+  precision: number
+  alert_rate: number
+  tp: number
+  fp: number
+  fn: number
+  tn: number
+  delta_pr_auc: number
+  delta_recall: number
+  delta_precision: number
+}
+
+export interface RobustnessSummary {
+  threshold: number
+  val_rows: number
+  val_failures: number
+  scenarios: RobustnessScenarioResult[]
+}
+
 export interface ModelMetadataResponse {
   version: string
   feature_set: string
@@ -271,6 +346,59 @@ export interface ModelMetadataResponse {
   headline_test_metrics: Record<string, string>
   caveat: string
   summary: ModelSummary
+  global_importance: GlobalImportanceSummary
+  robustness: RobustnessSummary
+  docs: string
+}
+
+export interface MonitoringFeatureDrift {
+  feature: string
+  label: string
+  kind: 'categorical' | 'numeric_quantile'
+  bin_labels: string[]
+  train_proportions: number[]
+  recent_proportions: number[]
+  recent_counts: number[]
+  psi: number | null
+  status: 'stable' | 'moderate shift' | 'large shift' | null
+}
+
+export interface MonitoringHistogramBin {
+  bin_start: number
+  bin_end: number
+  label: string
+  recent_count: number
+  recent_proportion: number
+  validation_proportion: number
+}
+
+export interface MonitoringAlertRateComparison {
+  recent_alerts: number
+  recent_alert_rate: number
+  validation_alert_rate: number
+  difference: number
+}
+
+export interface MonitoringDailyMeanPoint {
+  date: string
+  runs: number
+  mean_probability: number
+}
+
+export interface MonitoringSummaryResponse {
+  run_count: number
+  insufficient_data: boolean
+  min_samples_required: number
+  insufficient_data_reason: string | null
+  period_days: number
+  timezone: 'UTC'
+  psi_thresholds_note: string
+  features: MonitoringFeatureDrift[]
+  prediction_distribution: MonitoringHistogramBin[]
+  alert_rate: MonitoringAlertRateComparison
+  daily_mean_probability: MonitoringDailyMeanPoint[]
+  generated_at: string
+  model_version: string
 }
 
 export interface ReadyResponse {

@@ -8,6 +8,29 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MAX_BATCH_ROWS = 1000
 
+MODEL_FEATURE_LABELS: dict[str, str] = {
+    "type_H": "Machine type H",
+    "type_L": "Machine type L",
+    "type_M": "Machine type M",
+    "air_temperature_k": "Air temperature [K]",
+    "process_temperature_k": "Process temperature [K]",
+    "rotational_speed_rpm": "Rotational speed [rpm]",
+    "torque_nm": "Torque [Nm]",
+    "tool_wear_min": "Tool wear [min]",
+    "power_w": "Mechanical power [W]",
+    "temp_diff_k": "Temp gradient (ΔT) [K]",
+    "wear_x_torque": "Wear × Torque [min·Nm]",
+}
+
+RAW_INPUT_LABELS: dict[str, str] = {
+    "type": "Machine type (L/M/H)",
+    "air_temperature_k": "Air temperature [K]",
+    "process_temperature_k": "Process temperature [K]",
+    "rotational_speed_rpm": "Rotational speed [rpm]",
+    "torque_nm": "Torque [Nm]",
+    "tool_wear_min": "Tool wear [min]",
+}
+
 
 class RunInput(BaseModel):
     """Single machine-run telemetry payload with physical plausibility hard limits."""
@@ -89,6 +112,24 @@ class DerivedFeatures(BaseModel):
     wear_x_torque: float
 
 
+class FeatureContribution(BaseModel):
+    """Single-feature TreeSHAP log-odds contribution for an individual prediction."""
+
+    name: str
+    label: str
+    value: float
+    contribution: float
+    direction: Literal["raises risk", "lowers risk"]
+
+
+class PredictionContributions(BaseModel):
+    """Top feature TreeSHAP log-odds contributions paired with model bias."""
+
+    features: list[FeatureContribution]
+    bias: float
+    units: Literal["log-odds"] = "log-odds"
+
+
 class PredictionResult(BaseModel):
     """Structured single-run failure prediction with alert, risk band, and soft warnings."""
 
@@ -99,6 +140,7 @@ class PredictionResult(BaseModel):
     model_version: str
     warnings: dict[str, str] = Field(default_factory=dict)
     derived_features: DerivedFeatures
+    contributions: PredictionContributions | None = None
 
 
 def collect_range_warnings(

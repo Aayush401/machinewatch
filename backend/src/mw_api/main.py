@@ -50,6 +50,7 @@ from mw_api.dashboard import (
 from mw_api.db import connect_with_retry, create_db_engine, create_session_factory
 from mw_api.logging_config import configure_logging, request_id_ctx
 from mw_api.models import AuditLog, Batch, Machine, ModelVersion, Prediction, User
+from mw_api.monitoring_sql import build_monitoring_summary
 from mw_api.schemas import (
     AuditEntryResponse,
     AuditPageResponse,
@@ -62,19 +63,26 @@ from mw_api.schemas import (
     DashboardSummaryResponse,
     ErrorBody,
     ErrorResponse,
+    GlobalImportanceSummary,
     LoginRequest,
     MachineListResponse,
     MachineResponse,
     MetricWithCI,
     ModelMetadataResponse,
     ModelSummary,
+    MonitoringSummaryResponse,
+    PermutationImportanceItem,
+    PredictionExplanationResponse,
     PredictionPageResponse,
     PredictionResponse,
     PredictRequest,
     RegisterRequest,
     RiskBandCounts,
+    RobustnessScenarioResult,
+    RobustnessSummary,
     SimulateResponse,
     TokenResponse,
+    TreeShapImportanceItem,
     UserResponse,
     ValidationThresholdEntry,
 )
@@ -88,8 +96,8 @@ from mw_api.security import (
 )
 from mw_ml.features import build_model_input_frame
 from mw_ml.inference import IntegrityError as ModelIntegrityError
-from mw_ml.inference import Predictor, _compute_sha256
-from mw_ml.schema import DerivedFeatures, RunInput
+from mw_ml.inference import Predictor, _compute_sha256, verify_reference_stats
+from mw_ml.schema import DerivedFeatures, PredictionContributions, RunInput
 
 LOGGER = logging.getLogger("mw_api.http")
 
@@ -218,22 +226,98 @@ def parse_model_summary(manifest: dict[str, Any]) -> ModelSummary:
     )
 
 
+MODEL_EXPLANATIONS_DOC_NOTE = (
+    "Offline permutation importance, TreeSHAP summaries, shift robustness, and monitoring "
+    "reference bins are documented in docs/EXPLANATIONS_AND_ROBUSTNESS.md and docs/MONITORING_DESIGN.md."
+)
+
+
+def parse_reference_stats_sections(
+    reference_stats: dict[str, Any],
+) -> tuple[GlobalImportanceSummary, RobustnessSummary]:
+    """Strictly parse offline global importance and validation robustness tables from reference_stats.json."""
+    try:
+        gi_raw = reference_stats["global_importance"]
+        perm_raw = gi_raw["permutation_importance"]
+        shap_raw = gi_raw["mean_abs_treeshap"]
+        rob_raw = reference_stats["robustness_checks"]
+        splits_raw = reference_stats["splits_used"]
+        val_ref = reference_stats["validation_prediction_distribution"]
+        train_inputs = reference_stats["train_input_distributions"]
+        _ = val_ref["probability_histogram"], val_ref["alert_rate"], train_inputs["type"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"reference_stats.json missing required section: {exc}") from exc
+
+    global_importance = GlobalImportanceSummary(
+        units=str(gi_raw.get("units", "log-odds")),  # type: ignore[arg-type]
+        baseline_pr_auc=float(perm_raw["baseline_pr_auc"]),
+        n_repeats=int(perm_raw["n_repeats"]),
+        seed=int(perm_raw["seed"]),
+        val_rows=int(splits_raw["val_rows"]),
+        permutation_importance=[
+            PermutationImportanceItem(**item) for item in perm_raw["features"]
+        ],
+        mean_abs_treeshap=[TreeShapImportanceItem(**item) for item in shap_raw],
+    )
+    robustness = RobustnessSummary(
+        threshold=float(rob_raw["threshold"]),
+        val_rows=int(rob_raw["val_rows"]),
+        val_failures=int(rob_raw["val_failures"]),
+        scenarios=[RobustnessScenarioResult(**item) for item in rob_raw["scenarios"]],
+    )
+    return global_importance, robustness
+
+
 def _load_manifest_and_predictor(
     settings: Settings,
-) -> tuple[dict[str, Any] | None, ModelSummary | None, Predictor | None, str | None]:
+) -> tuple[
+    dict[str, Any] | None,
+    ModelSummary | None,
+    dict[str, Any] | None,
+    GlobalImportanceSummary | None,
+    RobustnessSummary | None,
+    Predictor | None,
+    str | None,
+]:
     if not settings.manifest_path.exists():
-        return None, None, None, f"Model manifest not found at '{settings.manifest_path}'."
+        return (
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            f"Model manifest not found at '{settings.manifest_path}'.",
+        )
     manifest = json.loads(settings.manifest_path.read_text(encoding="utf-8"))
     summary = parse_model_summary(manifest)
+    reference_stats = verify_reference_stats(manifest, settings.reference_stats_path)
+    global_importance, robustness = parse_reference_stats_sections(reference_stats)
     try:
         predictor = Predictor.load(
             settings.model_path,
             manifest_path=settings.manifest_path,
             verify=True,
         )
-        return manifest, summary, predictor, None
+        return (
+            manifest,
+            summary,
+            reference_stats,
+            global_importance,
+            robustness,
+            predictor,
+            None,
+        )
     except (FileNotFoundError, ModelIntegrityError, RuntimeError, ValueError) as exc:
-        return manifest, summary, None, str(exc)
+        return (
+            manifest,
+            summary,
+            reference_stats,
+            global_importance,
+            robustness,
+            None,
+            str(exc),
+        )
 
 
 def _require_db_session_factory(app: FastAPI) -> tuple[Engine, sessionmaker[Session]]:
@@ -244,18 +328,37 @@ def _require_db_session_factory(app: FastAPI) -> tuple[Engine, sessionmaker[Sess
     return engine, session_factory
 
 
+def _sync_artifacts_to_state(app_instance: FastAPI, settings: Settings) -> None:
+    (
+        manifest,
+        summary,
+        reference_stats,
+        global_importance,
+        robustness,
+        predictor,
+        err,
+    ) = _load_manifest_and_predictor(settings)
+    app_instance.state.manifest = manifest
+    app_instance.state.model_summary = summary
+    app_instance.state.reference_stats = reference_stats
+    app_instance.state.global_importance = global_importance
+    app_instance.state.robustness = robustness
+    app_instance.state.predictor = predictor
+    app_instance.state.model_error = err
+
+
 def _verify_model_integrity_on_disk(app: FastAPI) -> Predictor:
     settings: Settings = app.state.settings
     predictor: Predictor | None = getattr(app.state, "predictor", None)
     manifest: dict[str, Any] | None = getattr(app.state, "manifest", None)
     if predictor is None or manifest is None:
-        manifest, summary, predictor, err = _load_manifest_and_predictor(settings)
-        app.state.manifest = manifest
-        app.state.model_summary = summary
-        app.state.predictor = predictor
-        app.state.model_error = err
+        _sync_artifacts_to_state(app, settings)
+        predictor = getattr(app.state, "predictor", None)
+        manifest = getattr(app.state, "manifest", None)
         if predictor is None or manifest is None:
-            raise ServiceUnavailableError(err or "Model artifact could not be loaded.")
+            raise ServiceUnavailableError(
+                getattr(app.state, "model_error", None) or "Model artifact could not be loaded."
+            )
 
     if not settings.model_path.exists():
         raise ServiceUnavailableError("Model artifact file is missing.")
@@ -365,6 +468,7 @@ def _prediction_to_response(
     *,
     model_version: str | None = None,
     derived_features: DerivedFeatures | None = None,
+    contributions: PredictionContributions | None = None,
 ) -> PredictionResponse:
     return PredictionResponse(
         id=row.id,
@@ -388,6 +492,7 @@ def _prediction_to_response(
         threshold_used=row.threshold_used,
         warnings=dict(row.warnings or {}),
         derived_features=derived_features or _derived_from_row(row),
+        contributions=contributions,
     )
 
 
@@ -457,11 +562,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         if app_instance.state.predictor is None:
-            manifest, summary, predictor, err = _load_manifest_and_predictor(cfg)
-            app_instance.state.manifest = manifest
-            app_instance.state.model_summary = summary
-            app_instance.state.predictor = predictor
-            app_instance.state.model_error = err
+            _sync_artifacts_to_state(app_instance, cfg)
         yield
         engine_to_close: Engine | None = getattr(app_instance.state, "engine", None)
         if engine_to_close is not None:
@@ -486,11 +587,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_events=batch_max_events,
         window_seconds=batch_window_s,
     )
-    manifest, summary, predictor, model_err = _load_manifest_and_predictor(cfg)
-    app.state.manifest = manifest
-    app.state.model_summary = summary
-    app.state.predictor = predictor
-    app.state.model_error = model_err
+    _sync_artifacts_to_state(app, cfg)
 
     db_url = cfg.get_normalized_database_url()
     if db_url:
@@ -963,19 +1060,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tags=["Model"],
     )
     def get_model_metadata(request: Request) -> ModelMetadataResponse:
-        """Return manifest model metadata, thresholds, test metrics, and synthetic-data caveat."""
+        """Return manifest model metadata, thresholds, test metrics, offline explanations, and caveat."""
         _ = request
         manifest_obj: dict[str, Any] | None = getattr(app.state, "manifest", None)
         summary_obj: ModelSummary | None = getattr(app.state, "model_summary", None)
-        if manifest_obj is None or summary_obj is None:
-            manifest_obj, summary_obj, predictor_obj, err = _load_manifest_and_predictor(cfg)
-            app.state.manifest = manifest_obj
-            app.state.model_summary = summary_obj
-            app.state.predictor = predictor_obj
-            app.state.model_error = err
-        if manifest_obj is None or summary_obj is None:
+        global_imp: GlobalImportanceSummary | None = getattr(app.state, "global_importance", None)
+        robustness_obj: RobustnessSummary | None = getattr(app.state, "robustness", None)
+        if (
+            manifest_obj is None
+            or summary_obj is None
+            or global_imp is None
+            or robustness_obj is None
+        ):
+            _sync_artifacts_to_state(app, cfg)
+            manifest_obj = getattr(app.state, "manifest", None)
+            summary_obj = getattr(app.state, "model_summary", None)
+            global_imp = getattr(app.state, "global_importance", None)
+            robustness_obj = getattr(app.state, "robustness", None)
+        if (
+            manifest_obj is None
+            or summary_obj is None
+            or global_imp is None
+            or robustness_obj is None
+        ):
             raise ServiceUnavailableError(
-                app.state.model_error or "Model manifest is unavailable."
+                getattr(app.state, "model_error", None) or "Model manifest is unavailable."
             )
         return ModelMetadataResponse(
             version=str(manifest_obj["model_version"]),
@@ -985,6 +1094,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headline_test_metrics=dict(manifest_obj["test_metrics"]),
             caveat=MODEL_CAVEAT_TEXT,
             summary=summary_obj,
+            global_importance=global_imp,
+            robustness=robustness_obj,
+            docs=MODEL_EXPLANATIONS_DOC_NOTE,
         )
 
     @app.post(
@@ -1008,7 +1120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         engine, session_factory = _require_db_session_factory(app)
         run_input = payload.to_run_input()
-        pred = predictor_obj.predict_one(run_input)
+        pred = predictor_obj.predict_one(run_input, include_contributions=True)
 
         try:
             connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
@@ -1071,6 +1183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     record,
                     model_version=active_model.version,
                     derived_features=pred.derived_features,
+                    contributions=pred.contributions,
                 )
         except (HTTPException, ServiceUnavailableError):
             raise
@@ -1094,7 +1207,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         predictor_obj: Predictor | None = getattr(app.state, "predictor", None)
         if predictor_obj is None:
             predictor_obj = _verify_model_integrity_on_disk(app)
-        pred = predictor_obj.predict_one(payload)
+        pred = predictor_obj.predict_one(payload, include_contributions=True)
+        assert pred.contributions is not None
         return SimulateResponse(
             failure_probability=pred.failure_probability,
             alert=pred.alert,
@@ -1103,6 +1217,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             model_version=pred.model_version,
             warnings=pred.warnings,
             derived_features=pred.derived_features,
+            contributions=pred.contributions,
         )
 
     @app.get(
@@ -1209,6 +1324,77 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except SQLAlchemyError as exc:
             LOGGER.warning("get_prediction_db_failed")
             raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+    @app.get(
+        "/api/v1/predictions/{prediction_id}/explanation",
+        response_model=PredictionExplanationResponse,
+        summary="Recompute prediction TreeSHAP explanation",
+        description=(
+            "Recompute top-6 TreeSHAP log-odds contributions from the caller's stored prediction inputs. "
+            "Returns 404 if unowned/missing and 409 if the stored model version differs from the active model."
+        ),
+        tags=["Predictions"],
+    )
+    def get_prediction_explanation(
+        request: Request,
+        prediction_id: uuid.UUID,
+        current_user: Annotated[User, Depends(require_current_user)],
+    ) -> PredictionExplanationResponse:
+        """Recompute explanation for a stored prediction owned by current_user."""
+        _ = request
+        predictor_obj = _verify_model_integrity_on_disk(app)
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                row = session.scalar(
+                    select(Prediction).where(
+                        Prediction.id == prediction_id,
+                        Prediction.user_id == current_user.id,
+                    )
+                )
+                if row is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Prediction not found.",
+                    )
+                stored_version = (
+                    session.scalar(
+                        select(ModelVersion.version).where(ModelVersion.id == row.model_version_id)
+                    )
+                    or ""
+                )
+        except HTTPException:
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("get_prediction_explanation_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+        if stored_version != predictor_obj.model_version:
+            raise ConflictError(
+                f"Prediction was scored with model version '{stored_version}', "
+                f"which differs from active model '{predictor_obj.model_version}'."
+            )
+
+        run_input = RunInput(
+            type=row.type,  # type: ignore[arg-type]
+            air_temperature_k=row.air_temperature_k,
+            process_temperature_k=row.process_temperature_k,
+            rotational_speed_rpm=row.rotational_speed_rpm,
+            torque_nm=row.torque_nm,
+            tool_wear_min=row.tool_wear_min,
+        )
+        pred = predictor_obj.predict_one(run_input, include_contributions=True)
+        assert pred.contributions is not None
+        return PredictionExplanationResponse(
+            prediction_id=row.id,
+            model_version=predictor_obj.model_version,
+            failure_probability=pred.failure_probability,
+            alert=pred.alert,
+            risk_band=pred.risk_band,
+            threshold_used=pred.threshold_used,
+            contributions=pred.contributions,
+        )
 
     @app.get(
         "/api/v1/machines",
@@ -1807,13 +1993,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         elif predictor_obj is not None:
             threshold = float(predictor_obj.threshold)
         else:
-            manifest_obj, loaded_summary, loaded_predictor, err = _load_manifest_and_predictor(cfg)
-            app.state.manifest = manifest_obj
-            app.state.model_summary = loaded_summary
-            app.state.predictor = loaded_predictor
-            app.state.model_error = err
+            _sync_artifacts_to_state(app, cfg)
+            loaded_summary: ModelSummary | None = getattr(app.state, "model_summary", None)
             if loaded_summary is None:
-                raise ServiceUnavailableError(err or "Model manifest is unavailable.")
+                raise ServiceUnavailableError(
+                    getattr(app.state, "model_error", None) or "Model manifest is unavailable."
+                )
             threshold = float(loaded_summary.threshold)
 
         engine, session_factory = _require_db_session_factory(app)
@@ -1828,6 +2013,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
         except SQLAlchemyError as exc:
             LOGGER.warning("dashboard_summary_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+    @app.get(
+        "/api/v1/monitoring/summary",
+        response_model=MonitoringSummaryResponse,
+        summary="Per-user drift & monitoring summary",
+        description=(
+            "Aggregate caller's recent input bin proportions and prediction distribution in SQL "
+            "against frozen train/validation reference stats (requires >= 30 runs for PSI verdicts)."
+        ),
+        tags=["Monitoring"],
+    )
+    def get_monitoring_summary(
+        request: Request,
+        current_user: Annotated[User, Depends(require_current_user)],
+        days: Annotated[int, Query(ge=1, le=MAX_DASHBOARD_DAYS)] = DEFAULT_DASHBOARD_DAYS,
+    ) -> MonitoringSummaryResponse:
+        """Return SQL-aggregated PSI input/prediction drift summary scoped strictly to caller."""
+        _ = request
+        reference_stats: dict[str, Any] | None = getattr(app.state, "reference_stats", None)
+        summary_obj: ModelSummary | None = getattr(app.state, "model_summary", None)
+        if reference_stats is None or summary_obj is None:
+            _sync_artifacts_to_state(app, cfg)
+            reference_stats = getattr(app.state, "reference_stats", None)
+            summary_obj = getattr(app.state, "model_summary", None)
+        if reference_stats is None or summary_obj is None:
+            raise ServiceUnavailableError(
+                getattr(app.state, "model_error", None) or "Reference statistics are unavailable."
+            )
+
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                return build_monitoring_summary(
+                    session,
+                    user_id=current_user.id,
+                    days=days,
+                    reference_stats=reference_stats,
+                    model_version=summary_obj.model_version,
+                )
+        except SQLAlchemyError as exc:
+            LOGGER.warning("monitoring_summary_db_failed")
             raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
 
     return app

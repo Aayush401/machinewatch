@@ -22,7 +22,7 @@ COPY backend/alembic.ini ./backend/alembic.ini
 COPY backend/migrations ./backend/migrations
 COPY backend/src ./backend/src
 COPY ml/src ./ml/src
-COPY ml/artifacts/model.joblib ml/artifacts/model_manifest.json ./ml/artifacts/
+COPY ml/artifacts/model.joblib ml/artifacts/model_manifest.json ml/artifacts/reference_stats.json ./ml/artifacts/
 COPY docker/entrypoint.sh ./docker/entrypoint.sh
 
 RUN pip install --no-cache-dir --no-deps . \

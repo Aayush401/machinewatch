@@ -57,6 +57,10 @@ class Settings(BaseSettings):
         default=Path("ml/artifacts/model_manifest.json"),
         alias="MANIFEST_PATH",
     )
+    reference_stats_path: Path = Field(
+        default=Path("ml/artifacts/reference_stats.json"),
+        alias="REFERENCE_STATS_PATH",
+    )
 
     def require_jwt_secret(self) -> str:
         """Return JWT_SECRET or raise if missing or shorter than 32 bytes."""

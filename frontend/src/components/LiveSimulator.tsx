@@ -6,6 +6,7 @@ import { ApiClientError, postSimulation } from '../api/client'
 import { SIMULATOR_PRESETS } from '../data/presets'
 import type { MachineType, SimulatePayload, SimulateResponse } from '../types/api'
 import { RiskGauge } from './RiskGauge'
+import { WhyThisScorePanel } from './WhyThisScorePanel'
 
 interface SliderSpec {
   key: Exclude<keyof SimulatePayload, 'type'>
@@ -318,6 +319,10 @@ export function LiveSimulator() {
                   Model: <span className="mono">{result.model_version}</span>
                 </span>
               </div>
+
+              {result.contributions && (
+                <WhyThisScorePanel contributions={result.contributions} compact />
+              )}
 
               {warningEntries.length > 0 && (
                 <ul className="warnings-list">
