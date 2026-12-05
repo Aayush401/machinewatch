@@ -52,3 +52,13 @@ Record key technical and product decisions here.
 - **Context**: The API needs per-IP rate limiting (`60/minute` default, `30/minute` on `POST /api/v1/predict`) without introducing a Redis dependency in this stage.
 - **Decision**: Use `slowapi` with its default in-memory storage, `SlowAPIMiddleware`, and a synchronous `RateLimitExceeded` exception handler returning the standard `429` JSON error envelope.
 - **Consequences**: Simple zero-dependency protection for single-instance deployments; limits are per-process and not shared across horizontally scaled replicas (move to Redis-backed storage if scaling beyond one instance).
+
+### ADR-007 — Frontend Stack, Validation Parity, and Validation vs. Test Labelling
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: MachineWatch needs a clean, accessible web UI for scoring runs, browsing history, and inspecting model performance without pulling in heavy UI frameworks or misrepresenting validation thresholds as test outcomes.
+- **Decision**:
+  - **Libraries chosen**: `react-router-dom` for client routing (`/`, `/history`, `/model`), `@tanstack/react-query` for caching/retries/refetch states, `react-hook-form` + `zod` + `@hookform/resolvers` for ergonomic schema-driven forms, and plain CSS with system fonts and CSS variables (no UI kit, CDN, external fonts, or analytics).
+  - **Client/server hard-limit parity**: `frontend/src/schemas/runInput.ts` mirrors the exact `RunInput` hard limits in `ml/src/mw_ml/schema.py` (`air 250–350 K`, `process 250–370 K`, `rpm 0–10000`, `torque 0–200 Nm`, `tool wear 0–1000 min`, `process >= air - 5 K`) so users get instant accessible `aria-describedby` feedback while the server remains authoritative (including mapping `422` errors back to fields).
+  - **Validation vs. test separation**: `GET /api/v1/model` exposes a strictly regex-parsed `summary` object separating locked test metrics with 95% CIs (`39 failures in the test set`) from `validation_threshold_grid`, and the UI labels the threshold table explicitly as `Validation threshold table (not test results)`.
+- **Consequences**: Zero runtime bloat, consistent client/server validation contracts, and honest visual separation between validation threshold selection and locked test evaluation.

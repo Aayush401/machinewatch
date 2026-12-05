@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -33,10 +34,13 @@ from mw_api.schemas import (
     ErrorResponse,
     MachineListResponse,
     MachineResponse,
+    MetricWithCI,
     ModelMetadataResponse,
+    ModelSummary,
     PredictionPageResponse,
     PredictionResponse,
     PredictRequest,
+    ValidationThresholdEntry,
 )
 from mw_ml.inference import IntegrityError as ModelIntegrityError
 from mw_ml.inference import Predictor, _compute_sha256
@@ -73,19 +77,96 @@ def _error_response(
     return JSONResponse(status_code=status_code, content=body.model_dump(exclude_none=True))
 
 
-def _load_manifest_and_predictor(settings: Settings) -> tuple[dict[str, Any] | None, Predictor | None, str | None]:
-    if not settings.manifest_path.exists():
-        return None, None, f"Model manifest not found at '{settings.manifest_path}'."
+_TEST_SET_LINE_RE = re.compile(
+    r"\((\d+)\s+rows,\s+`UDI`\s+[^,]+,\s+(\d+)\s+failures,\s+base\s+rate\s+([0-9]+(?:\.[0-9]+)?)%\)"
+)
+_METRIC_CI_RE = re.compile(
+    r"^\s*([0-9]+(?:\.[0-9]+)?)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*[\u2013\-]\s*([0-9]+(?:\.[0-9]+)?)\s*\)\s*$"
+)
+
+
+def _parse_metric_with_ci(raw_value: Any, *, field_name: str) -> MetricWithCI:
+    text = str(raw_value)
+    match = _METRIC_CI_RE.match(text)
+    if not match:
+        raise ValueError(
+            f"Manifest test_metrics.{field_name} failed strict CI regex parsing: {text!r}"
+        )
+    return MetricWithCI(
+        value=float(match.group(1)),
+        ci_low=float(match.group(2)),
+        ci_high=float(match.group(3)),
+    )
+
+
+def parse_model_summary(manifest: dict[str, Any]) -> ModelSummary:
+    """Strictly parse typed test summary and validation threshold grid from manifest."""
     try:
-        manifest = json.loads(settings.manifest_path.read_text(encoding="utf-8"))
+        test_metrics = manifest["test_metrics"]
+        thresholds = manifest["thresholds"]
+        cost_grid = thresholds["cost_grid"]
+    except KeyError as exc:
+        raise ValueError(f"Manifest missing required summary section: {exc}") from exc
+
+    test_set_line = str(test_metrics.get("test_set_line", ""))
+    line_match = _TEST_SET_LINE_RE.search(test_set_line)
+    if not line_match:
+        raise ValueError(
+            f"Manifest test_metrics.test_set_line failed strict regex parsing: {test_set_line!r}"
+        )
+
+    test_rows = int(line_match.group(1))
+    test_failures = int(line_match.group(2))
+    test_base_rate = round(float(line_match.group(3)) / 100.0, 8)
+
+    grid_rows: list[ValidationThresholdEntry] = []
+    for ratio_label, entry in cost_grid.items():
+        grid_rows.append(
+            ValidationThresholdEntry(
+                cost_ratio=str(ratio_label),
+                threshold=float(entry["threshold"]),
+                total_cost=int(entry["total_cost"]),
+                expected_cost_per_run=float(entry["expected_cost_per_run"]),
+                tp=int(entry["tp"]),
+                fp=int(entry["fp"]),
+                fn=int(entry["fn"]),
+                tn=int(entry["tn"]),
+                precision=float(entry["precision"]),
+                recall=float(entry["recall"]),
+            )
+        )
+
+    return ModelSummary(
+        model_version=str(manifest["model_version"]),
+        threshold=float(thresholds["primary_threshold"]),
+        test_rows=test_rows,
+        test_failures=test_failures,
+        test_base_rate=test_base_rate,
+        test_pr_auc=_parse_metric_with_ci(test_metrics.get("pr_auc"), field_name="pr_auc"),
+        test_roc_auc=_parse_metric_with_ci(test_metrics.get("roc_auc"), field_name="roc_auc"),
+        test_brier=_parse_metric_with_ci(test_metrics.get("brier"), field_name="brier"),
+        test_recall=_parse_metric_with_ci(test_metrics.get("recall"), field_name="recall"),
+        test_precision=_parse_metric_with_ci(test_metrics.get("precision"), field_name="precision"),
+        validation_threshold_grid=grid_rows,
+    )
+
+
+def _load_manifest_and_predictor(
+    settings: Settings,
+) -> tuple[dict[str, Any] | None, ModelSummary | None, Predictor | None, str | None]:
+    if not settings.manifest_path.exists():
+        return None, None, None, f"Model manifest not found at '{settings.manifest_path}'."
+    manifest = json.loads(settings.manifest_path.read_text(encoding="utf-8"))
+    summary = parse_model_summary(manifest)
+    try:
         predictor = Predictor.load(
             settings.model_path,
             manifest_path=settings.manifest_path,
             verify=True,
         )
-        return manifest, predictor, None
+        return manifest, summary, predictor, None
     except (FileNotFoundError, ModelIntegrityError, RuntimeError, ValueError) as exc:
-        return None, None, str(exc)
+        return manifest, summary, None, str(exc)
 
 
 def _require_db_session_factory(app: FastAPI) -> tuple[Engine, sessionmaker[Session]]:
@@ -101,8 +182,9 @@ def _verify_model_integrity_on_disk(app: FastAPI) -> Predictor:
     predictor: Predictor | None = getattr(app.state, "predictor", None)
     manifest: dict[str, Any] | None = getattr(app.state, "manifest", None)
     if predictor is None or manifest is None:
-        manifest, predictor, err = _load_manifest_and_predictor(settings)
+        manifest, summary, predictor, err = _load_manifest_and_predictor(settings)
         app.state.manifest = manifest
+        app.state.model_summary = summary
         app.state.predictor = predictor
         app.state.model_error = err
         if predictor is None or manifest is None:
@@ -146,8 +228,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         if app_instance.state.predictor is None:
-            manifest, predictor, err = _load_manifest_and_predictor(cfg)
+            manifest, summary, predictor, err = _load_manifest_and_predictor(cfg)
             app_instance.state.manifest = manifest
+            app_instance.state.model_summary = summary
             app_instance.state.predictor = predictor
             app_instance.state.model_error = err
         yield
@@ -168,8 +251,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = cfg
-    manifest, predictor, model_err = _load_manifest_and_predictor(cfg)
+    manifest, summary, predictor, model_err = _load_manifest_and_predictor(cfg)
     app.state.manifest = manifest
+    app.state.model_summary = summary
     app.state.predictor = predictor
     app.state.model_error = model_err
 
@@ -365,12 +449,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Return manifest model metadata, thresholds, test metrics, and synthetic-data caveat."""
         _ = request
         manifest_obj: dict[str, Any] | None = getattr(app.state, "manifest", None)
-        if manifest_obj is None:
-            manifest_obj, predictor_obj, err = _load_manifest_and_predictor(cfg)
+        summary_obj: ModelSummary | None = getattr(app.state, "model_summary", None)
+        if manifest_obj is None or summary_obj is None:
+            manifest_obj, summary_obj, predictor_obj, err = _load_manifest_and_predictor(cfg)
             app.state.manifest = manifest_obj
+            app.state.model_summary = summary_obj
             app.state.predictor = predictor_obj
             app.state.model_error = err
-        if manifest_obj is None:
+        if manifest_obj is None or summary_obj is None:
             raise ServiceUnavailableError(
                 app.state.model_error or "Model manifest is unavailable."
             )
@@ -381,6 +467,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             calibration_decision=dict(manifest_obj["calibration_decision"]),
             headline_test_metrics=dict(manifest_obj["test_metrics"]),
             caveat=MODEL_CAVEAT_TEXT,
+            summary=summary_obj,
         )
 
     @app.post(

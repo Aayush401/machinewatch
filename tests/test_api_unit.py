@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -59,6 +60,48 @@ def test_model_endpoint_returns_manifest_metrics_and_caveat() -> None:
     assert data["headline_test_metrics"]["test_failures_note"] == "39 failures in test"
     assert "synthetic" in data["caveat"].lower()
     assert "39" in data["caveat"]
+
+    summary = data["summary"]
+    assert summary["model_version"] == "lgbm-physics-v1"
+    assert summary["threshold"] == pytest.approx(0.33049042460784406)
+    assert summary["test_rows"] == 2000
+    assert summary["test_failures"] == 39
+    assert summary["test_base_rate"] == pytest.approx(0.0195)
+    assert summary["test_pr_auc"] == {"value": 0.7349, "ci_low": 0.6036, "ci_high": 0.8603}
+    assert summary["test_roc_auc"] == {"value": 0.9393, "ci_low": 0.8708, "ci_high": 0.9783}
+    assert summary["test_brier"] == {"value": 0.0091, "ci_low": 0.0051, "ci_high": 0.0119}
+    assert summary["test_recall"] == {"value": 0.7179, "ci_low": 0.5641, "ci_high": 0.85}
+    assert summary["test_precision"] == {"value": 0.7, "ci_low": 0.6098, "ci_high": 0.88}
+    assert [row["cost_ratio"] for row in summary["validation_threshold_grid"]] == [
+        "5:1",
+        "10:1",
+        "20:1",
+    ]
+
+
+def test_malformed_manifest_raises_at_startup(tmp_path: Path) -> None:
+    manifest = json.loads(Path("ml/artifacts/model_manifest.json").read_text(encoding="utf-8"))
+    manifest["test_metrics"]["pr_auc"] = "not-a-metric"
+    bad_manifest = tmp_path / "bad_manifest.json"
+    bad_manifest.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="failed strict CI regex parsing"):
+        create_app(Settings(database_url=None, manifest_path=bad_manifest))
+
+
+def test_cors_allows_vite_dev_origins() -> None:
+    app = create_app(Settings(database_url=None))
+    client = TestClient(app)
+    for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+        resp = client.options(
+            "/api/v1/model",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.headers.get("access-control-allow-origin") == origin
 
 
 def test_predict_422_and_db_down_503() -> None:

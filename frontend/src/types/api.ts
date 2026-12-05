@@ -1,0 +1,116 @@
+export type MachineType = 'L' | 'M' | 'H'
+
+export type RiskBand = 'low' | 'medium' | 'high'
+
+export interface PredictPayload {
+  type: MachineType
+  air_temperature_k: number
+  process_temperature_k: number
+  rotational_speed_rpm: number
+  torque_nm: number
+  tool_wear_min: number
+  machine_id?: number | null
+}
+
+export interface PredictionRecord {
+  id: string
+  created_at: string
+  model_version_id: number
+  model_version: string | null
+  machine_id: number | null
+  type: MachineType
+  air_temperature_k: number
+  process_temperature_k: number
+  rotational_speed_rpm: number
+  torque_nm: number
+  tool_wear_min: number
+  failure_probability: number
+  alert: boolean
+  risk_band: RiskBand
+  threshold_used: number
+  warnings: Record<string, string>
+}
+
+export interface PredictionPageResponse {
+  total: number
+  limit: number
+  offset: number
+  items: PredictionRecord[]
+}
+
+export interface MachineRecord {
+  id: number
+  name: string
+  machine_type: MachineType
+  is_demo: boolean
+  created_at: string
+}
+
+export interface MachineListResponse {
+  total: number
+  items: MachineRecord[]
+}
+
+export interface MetricWithCI {
+  value: number
+  ci_low: number
+  ci_high: number
+}
+
+export interface ValidationThresholdEntry {
+  cost_ratio: string
+  threshold: number
+  total_cost: number
+  expected_cost_per_run: number
+  tp: number
+  fp: number
+  fn: number
+  tn: number
+  precision: number
+  recall: number
+}
+
+export interface ModelSummary {
+  model_version: string
+  threshold: number
+  test_rows: number
+  test_failures: number
+  test_base_rate: number
+  test_pr_auc: MetricWithCI
+  test_roc_auc: MetricWithCI
+  test_brier: MetricWithCI
+  test_recall: MetricWithCI
+  test_precision: MetricWithCI
+  validation_threshold_grid: ValidationThresholdEntry[]
+}
+
+export interface ModelMetadataResponse {
+  version: string
+  feature_set: string
+  thresholds: Record<string, unknown>
+  calibration_decision: Record<string, unknown>
+  headline_test_metrics: Record<string, string>
+  caveat: string
+  summary: ModelSummary
+}
+
+export interface ReadyResponse {
+  status: string
+  model_version: string
+  database: string
+}
+
+export interface ApiValidationDetail {
+  loc?: Array<string | number>
+  msg?: string
+  type?: string
+}
+
+export interface ApiErrorEnvelope {
+  error?: {
+    code?: string
+    message?: string
+    request_id?: string
+    details?: ApiValidationDetail[]
+  }
+}
