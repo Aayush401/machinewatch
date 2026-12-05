@@ -7,8 +7,9 @@
 | `@fontsource-variable/inter` | `5.3.0` | `OFL-1.1` (SIL Open Font License 1.1) | Self-hosted UI sans-serif variable font (latin subset) |
 | `@fontsource-variable/jetbrains-mono` | `5.3.0` | `OFL-1.1` (SIL Open Font License 1.1) | Self-hosted tabular/telemetry monospace variable font (latin subset) |
 | `lucide-react` | `1.88.0` | `ISC` (Feather-derived icons under `MIT`) | Individual tree-shaken UI and risk-band SVG icons |
+| `wrangler` (devDependency) | `4.171.0` | `MIT OR Apache-2.0` (verified from `package.json`) | Cloudflare Workers static assets CLI (`wrangler.jsonc`) |
 
-All newly added npm packages are licensed under `OFL-1.1`, `ISC`, or `MIT`.
+All newly added npm packages are licensed under `OFL-1.1`, `ISC`, `MIT`, or `MIT OR Apache-2.0`.
 
 ## Dataset Attribution
 - **Dataset**: AI4I 2020 Predictive Maintenance Dataset (synthetic industrial telemetry)

@@ -3,10 +3,11 @@
 ## Architecture
 
 ```text
-Browser -> Cloudflare Pages (frontend/) -> Render Docker web service (backend + ml/artifacts) -> Neon Postgres
+Browser -> Cloudflare Workers static assets (frontend/) -> Render Docker web service (backend + ml/artifacts) -> Neon Postgres
 ```
 
-- **Frontend (`frontend/`)**: Static Vite/React bundle built and hosted on **Cloudflare Pages**.
+- **Frontend (`frontend/`)**: Static Vite/React bundle deployed via **Cloudflare Workers static assets** (`frontend/wrangler.jsonc`, `"directory": "./dist"`, `"not_found_handling": "single-page-application"`, no Worker `"main"` script and no `run_worker_first`). We use Workers static assets rather than classic Cloudflare Pages because it is the Cloudflare dashboard's current default deployment flow.
+  - **Free tier facts**: Static asset requests and data bandwidth are free and unlimited/unmetered on the Workers Free plan (static asset hits without `run_worker_first` or a Worker script do not count against the 100,000/day Worker invocation quota); platform limits allow up to 20,000 files per Worker version and up to 25 MiB per file.
 - **Backend (`Dockerfile`)**: Backend-only `python:3.11-slim-bookworm` container running FastAPI + `uvicorn` (`--workers 1`) and the locked `lgbm-physics-v1` artifact on a **Render Docker web service**.
 - **Database**: Managed serverless **Neon Postgres** accessed over `postgresql+psycopg://` (`sslmode=require`).
 
@@ -17,7 +18,7 @@ Never commit or hardcode variable values in the repository; configure them in ea
 | Dashboard | Variable Name | Purpose |
 |---|---|---|
 | Render dashboard | `DATABASE_URL` | Connection string for Neon Postgres (normalized to `postgresql+psycopg://` at startup) |
-| Render dashboard | `CORS_ORIGINS` | Allowed frontend origin(s), matching the Cloudflare Pages domain |
+| Render dashboard | `CORS_ORIGINS` | Allowed frontend origin(s), matching the Cloudflare Workers domain |
 | Render dashboard | `PORT` | Listening port injected by Render (default `8000` locally) |
 | Render dashboard | `RUN_MIGRATIONS` | Optional entrypoint flag (runs `alembic upgrade head` by default; set `0` to skip) |
 | Render dashboard | `RATE_LIMIT` | Optional override for global per-IP rate limit (default `60/minute`) |
@@ -26,7 +27,7 @@ Never commit or hardcode variable values in the repository; configure them in ea
 | Render dashboard | `LOG_LEVEL` | Application log level (default `INFO`) |
 | Render dashboard | `DB_CONNECT_TIMEOUT` | Postgres connect timeout in seconds (default `10`) |
 | Render dashboard | `DB_RETRY_ATTEMPTS` | Startup/query connection retry attempts for cold starts (default `3`) |
-| Cloudflare dashboard | `VITE_API_URL` | Base origin URL of the deployed Render backend service |
+| Cloudflare dashboard | `VITE_API_URL` | Build variable holding the base origin URL of the deployed Render backend service |
 
 *(Leave `RATE_LIMIT_DISABLED_FOR_BENCH` unset / `false` in production; it exists strictly for CI benchmarking.)*
 
