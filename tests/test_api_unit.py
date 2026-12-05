@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mw_api.config import Settings, normalize_database_url
+from mw_api.logging_config import JsonFormatter
 from mw_api.main import create_app
 
 pytestmark = pytest.mark.unit
@@ -91,19 +92,39 @@ def test_rate_limiting_429_and_structured_json_logs() -> None:
     app = create_app(Settings(database_url=None, rate_limit="2/minute"))
     stream = io.StringIO()
     logger = logging.getLogger("mw_api")
-    for handler in logger.handlers:
-        handler.setStream(stream)  # type: ignore[attr-defined]
+    orig_handlers = logger.handlers[:]
+    orig_level = logger.level
+    orig_disabled = logger.disabled
+    orig_propagate = logger.propagate
+    test_handler = logging.StreamHandler(stream)
+    test_handler.setFormatter(JsonFormatter())
+    logger.addHandler(test_handler)
+    logger.setLevel(logging.INFO)
+    logger.disabled = False
 
-    client = TestClient(app)
-    assert client.get("/api/v1/model").status_code == 200
-    assert client.get("/api/v1/model").status_code == 200
-    limited = client.get("/api/v1/model")
-    assert limited.status_code == 429
-    assert limited.json()["error"]["code"] == "rate_limit_exceeded"
+    try:
+        client = TestClient(app)
+        assert client.get("/api/v1/model").status_code == 200
+        assert client.get("/api/v1/model").status_code == 200
+        limited = client.get("/api/v1/model")
+        assert limited.status_code == 429
+        assert limited.json()["error"]["code"] == "rate_limit_exceeded"
 
-    lines = [line for line in stream.getvalue().strip().splitlines() if line]
-    assert len(lines) >= 3
-    parsed = json.loads(lines[-1])
-    assert {"timestamp", "level", "logger", "request_id", "method", "path", "status_code"}.issubset(
-        parsed.keys()
-    )
+        lines = [line for line in stream.getvalue().strip().splitlines() if line]
+        assert len(lines) >= 3
+        parsed = json.loads(lines[-1])
+        assert {
+            "timestamp",
+            "level",
+            "logger",
+            "request_id",
+            "method",
+            "path",
+            "status_code",
+        }.issubset(parsed.keys())
+    finally:
+        logger.removeHandler(test_handler)
+        logger.handlers = orig_handlers
+        logger.setLevel(orig_level)
+        logger.disabled = orig_disabled
+        logger.propagate = orig_propagate

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Generator
 from pathlib import Path
@@ -7,7 +8,6 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from backend.scripts.seed import seed_database
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +16,7 @@ from mw_api.config import Settings, normalize_database_url
 from mw_api.db import create_db_engine, create_session_factory
 from mw_api.main import create_app
 from mw_api.models import Machine, ModelVersion, Prediction
+from mw_api.seeding import seed_database
 
 pytestmark = pytest.mark.db
 
@@ -110,6 +111,22 @@ def test_alembic_downgrade_upgrade_round_trip(test_db_url: str, db_engine: Engin
             ).all()
         }
     assert {"model_versions", "machines", "predictions"}.issubset(tables)
+
+
+def test_alembic_keeps_mw_api_logger_enabled(test_db_url: str, db_engine: Engine) -> None:
+    _ = db_engine
+    create_app(Settings(database_url=None))
+    mw_api_logger = logging.getLogger("mw_api")
+    mw_http_logger = logging.getLogger("mw_api.http")
+    mw_inf_logger = logging.getLogger("mw_ml.inference")
+
+    assert mw_api_logger.disabled is False
+    cfg = _make_alembic_config(test_db_url)
+    command.upgrade(cfg, "head")
+
+    assert mw_api_logger.disabled is False
+    assert mw_http_logger.disabled is False
+    assert mw_inf_logger.disabled is False
 
 
 def test_db_constraints_enforce_integrity(clean_db: Engine) -> None:

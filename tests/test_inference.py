@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import math
@@ -143,9 +144,29 @@ def test_version_check_behavior(caplog: pytest.LogCaptureFixture) -> None:
     versions_patch_diff = dict(manifest["library_versions"])
     lgbm_parts = versions_patch_diff["lightgbm"].split(".")
     versions_patch_diff["lightgbm"] = f"{lgbm_parts[0]}.{lgbm_parts[1]}.999"
-    with caplog.at_level(logging.WARNING):
-        _verify_library_versions(versions_patch_diff)
-    assert "patch version mismatch" in caplog.text
+
+    inf_logger = logging.getLogger("mw_ml.inference")
+    orig_handlers = inf_logger.handlers[:]
+    orig_level = inf_logger.level
+    orig_disabled = inf_logger.disabled
+    orig_propagate = inf_logger.propagate
+    stream = io.StringIO()
+    test_handler = logging.StreamHandler(stream)
+    inf_logger.addHandler(test_handler)
+    inf_logger.setLevel(logging.WARNING)
+    inf_logger.disabled = False
+    inf_logger.propagate = True
+    try:
+        with caplog.at_level(logging.WARNING, logger="mw_ml.inference"):
+            _verify_library_versions(versions_patch_diff)
+        assert "patch version mismatch" in caplog.text
+        assert "patch version mismatch" in stream.getvalue()
+    finally:
+        inf_logger.removeHandler(test_handler)
+        inf_logger.handlers = orig_handlers
+        inf_logger.setLevel(orig_level)
+        inf_logger.disabled = orig_disabled
+        inf_logger.propagate = orig_propagate
 
 
 def test_parity_with_raw_pipeline() -> None:
