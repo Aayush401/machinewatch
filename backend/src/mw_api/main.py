@@ -301,6 +301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         key_func=get_remote_address,
         default_limits=[cfg.rate_limit],
         headers_enabled=False,
+        enabled=not cfg.rate_limit_disabled_for_bench,
     )
     app.state.limiter = limiter
 

@@ -27,6 +27,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Archives
+# Archives & bench output
 *.zip
 zips/
+bench-results.json

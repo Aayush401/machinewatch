@@ -72,3 +72,13 @@ Record key technical and product decisions here.
   - **No persistence on sliders**: Only explicit form submission on `/score` calls `/api/v1/predict` and records rows in `predictions`.
   - **Self-hosted assets & license audit (`docs/THIRD_PARTY.md`)**: Verified `@fontsource-variable/inter` (`5.3.0`, `OFL-1.1`), `@fontsource-variable/jetbrains-mono` (`5.3.0`, `OFL-1.1`), and `lucide-react` (`1.88.0`, `ISC` / Feather `MIT`) directly from package `LICENSE` files; only the AI4I 2020 dataset (`CC BY 4.0`) is outside MIT/ISC/OFL/Apache and carries footer/docs attribution.
 - **Consequences**: Responsive live simulator UX with clean History data, no external CDN font requests, and verified license compliance.
+
+### ADR-009 — Backend-Only Container, Entrypoint Migrations, and Single Worker
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: Deploying the FastAPI inference service as a standalone container to a free/constrained PaaS instance (~512 MiB RAM, shared fractional CPU, no pre-deploy hook on free tier) while hosting the React frontend separately on static edge hosting.
+- **Decision**:
+  - **Backend-only Docker image**: `Dockerfile` + `.dockerignore` copy only `pyproject.toml`, `backend/`, `ml/src`, `ml/artifacts/`, and `docker/entrypoint.sh`, and install only the pinned `backend` and `inference` extras (`pip install --no-cache-dir` + `pip install --no-deps .`), excluding `ml`/`dev` extras, `frontend/`, `data/`, `docs/`, `tests/`, and `.env`.
+  - **Migrations at container start**: `docker/entrypoint.sh` runs `alembic -c backend/alembic.ini upgrade head` before `exec uvicorn ...` (skippable via `RUN_MIGRATIONS=0`) because free-tier hosting lacks a pre-deploy step; migrations are idempotent no-ops when already at head.
+  - **Single worker (`--workers 1`)**: Avoids duplicating the LightGBM/scikit-learn/pandas memory footprint under a `512m` cap and keeps in-process `slowapi` rate-limit counters consistent within the single container process. Uses `--proxy-headers --forwarded-allow-ips="*"` strictly because the platform reverse proxy is the sole ingress.
+- **Consequences**: Small, reproducible runtime image with automatic schema parity on boot and predictable memory headroom under low-memory container limits; horizontal scaling beyond one instance would move migrations to a dedicated release job and rate limiting to Redis.

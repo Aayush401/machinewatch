@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONTAINER_NAME="${1:-mw-bench}"
+IMAGE_TAG="${2:-machinewatch:ci}"
+BASE_URL="${3:-http://127.0.0.1:8000}"
+OUTPUT_FILE="${4:-bench-results.json}"
+READY_TIMEOUT_S=180
+
+echo "Waiting up to ${READY_TIMEOUT_S}s for ${BASE_URL}/ready ..."
+start_epoch=$(python3 -c "import time; print(time.monotonic())")
+ready_ok=0
+
+while true; do
+  if curl -sf "${BASE_URL}/ready" >/dev/null 2>&1; then
+    ready_ok=1
+    break
+  fi
+  elapsed_int=$(python3 -c "import time; print(int(time.monotonic() - ${start_epoch}))")
+  if [ "${elapsed_int}" -ge "${READY_TIMEOUT_S}" ]; then
+    break
+  fi
+  sleep 0.5
+done
+
+if [ "${ready_ok}" -ne 1 ]; then
+  echo "ERROR: ${BASE_URL}/ready did not become ready within ${READY_TIMEOUT_S}s." >&2
+  docker logs "${CONTAINER_NAME}" || true
+  exit 1
+fi
+
+startup_seconds=$(python3 -c "import time; print(round(time.monotonic() - ${start_epoch}, 3))")
+echo "Container ready in ${startup_seconds}s"
+
+image_size_bytes=$(docker image inspect "${IMAGE_TAG}" --format '{{.Size}}')
+echo "Docker image ${IMAGE_TAG} size: ${image_size_bytes} bytes"
+
+export MW_CONTAINER="${CONTAINER_NAME}"
+export MW_IMAGE="${IMAGE_TAG}"
+export MW_BASE_URL="${BASE_URL}"
+export MW_OUTPUT_FILE="${OUTPUT_FILE}"
+export MW_STARTUP_S="${startup_seconds}"
+export MW_IMAGE_SIZE_BYTES="${image_size_bytes}"
+
+python3 - <<'PY'
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+container = os.environ["MW_CONTAINER"]
+image_tag = os.environ["MW_IMAGE"]
+base_url = os.environ["MW_BASE_URL"].rstrip("/")
+output_file = Path(os.environ["MW_OUTPUT_FILE"])
+startup_s = float(os.environ["MW_STARTUP_S"])
+image_size_bytes = int(os.environ["MW_IMAGE_SIZE_BYTES"])
+
+payload = json.dumps(
+    {
+        "type": "L",
+        "air_temperature_k": 300.1,
+        "process_temperature_k": 309.8,
+        "rotational_speed_rpm": 1532.0,
+        "torque_nm": 39.8,
+        "tool_wear_min": 115.0,
+    }
+).encode("utf-8")
+
+
+def post_simulate() -> float:
+    req = urllib.request.Request(
+        f"{base_url}/api/v1/simulate",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = resp.read()
+            if resp.status != 200:
+                raise RuntimeError(f"Expected 200, got {resp.status}: {body!r}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"POST /api/v1/simulate failed HTTP {exc.code}: {detail}") from exc
+    return (time.perf_counter() - t0) * 1000.0
+
+
+def parse_size_bytes(token: str) -> int:
+    match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$", token)
+    if not match:
+        raise ValueError(f"Unparseable memory string: {token!r}")
+    val = float(match.group(1))
+    unit = match.group(2)
+    scale = {
+        "B": 1,
+        "KiB": 1024,
+        "MiB": 1024**2,
+        "GiB": 1024**3,
+        "kB": 1000,
+        "KB": 1000,
+        "MB": 1000**2,
+        "GB": 1000**3,
+    }
+    if unit not in scale:
+        raise ValueError(f"Unsupported memory unit: {unit!r} in {token!r}")
+    return int(round(val * scale[unit]))
+
+
+print("Sending 20 warm-up requests to POST /api/v1/simulate ...")
+for _ in range(20):
+    post_simulate()
+
+latencies_ms: list[float] = []
+stats_mem_bytes: int | None = None
+stats_raw = ""
+
+print("Sending 200 sequential timed requests to POST /api/v1/simulate ...")
+for i in range(200):
+    latencies_ms.append(post_simulate())
+    if i == 19:
+        proc = subprocess.run(
+            ["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        stats_raw = proc.stdout.strip()
+        used_part = stats_raw.split("/")[0].strip()
+        stats_mem_bytes = parse_size_bytes(used_part)
+
+if stats_mem_bytes is None:
+    raise RuntimeError("Failed to capture docker stats memory sample during load.")
+
+cgroup_cmd = (
+    "if [ -r /sys/fs/cgroup/memory.peak ]; then "
+    "echo v2:$(cat /sys/fs/cgroup/memory.peak); "
+    "elif [ -r /sys/fs/cgroup/memory/memory.max_usage_in_bytes ]; then "
+    "echo v1:$(cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes); "
+    "else exit 1; fi"
+)
+cg_proc = subprocess.run(
+    ["docker", "exec", container, "sh", "-c", cgroup_cmd],
+    capture_output=True,
+    text=True,
+    check=True,
+)
+cg_out = cg_proc.stdout.strip()
+cgroup_source, cg_num_str = cg_out.split(":", 1)
+cgroup_peak_bytes = int(cg_num_str.strip())
+
+print(f"Cgroup peak ({cgroup_source}): {cgroup_peak_bytes} bytes ({cgroup_peak_bytes / (1024**2):.2f} MiB)")
+print(f"Docker stats sample: {stats_raw} -> {stats_mem_bytes} bytes ({stats_mem_bytes / (1024**2):.2f} MiB)")
+
+if cgroup_peak_bytes <= 0 or stats_mem_bytes <= 0:
+    print("ERROR: Invalid zero or negative memory measurement.", file=sys.stderr)
+    sys.exit(1)
+
+ratio = max(cgroup_peak_bytes, stats_mem_bytes) / min(cgroup_peak_bytes, stats_mem_bytes)
+print(f"Memory measurement ratio: {ratio:.3f}x")
+if ratio > 3.0:
+    print(
+        f"ERROR: Cgroup peak ({cgroup_peak_bytes}) and docker stats ({stats_mem_bytes}) "
+        f"differ by {ratio:.2f}x (> 3.0x limit).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+sorted_lat = sorted(latencies_ms)
+median_ms = round(statistics.median(sorted_lat), 2)
+p95_idx = math.ceil(0.95 * len(sorted_lat)) - 1
+p95_ms = round(sorted_lat[p95_idx], 2)
+
+results = {
+    "image_tag": image_tag,
+    "image_size_bytes": image_size_bytes,
+    "image_size_mb": round(image_size_bytes / (1000**2), 2),
+    "startup_seconds": startup_s,
+    "warmup_requests": 20,
+    "timed_requests": len(latencies_ms),
+    "latency_median_ms": median_ms,
+    "latency_p95_ms": p95_ms,
+    "cgroup_source": cgroup_source,
+    "memory_cgroup_peak_bytes": cgroup_peak_bytes,
+    "memory_cgroup_peak_mib": round(cgroup_peak_bytes / (1024**2), 2),
+    "memory_docker_stats_bytes": stats_mem_bytes,
+    "memory_docker_stats_mib": round(stats_mem_bytes / (1024**2), 2),
+    "memory_ratio": round(ratio, 3),
+}
+
+output_file.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+print(json.dumps(results, indent=2))
+
+summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+if summary_path:
+    table = "\n".join(
+        [
+            "### Docker Benchmark Results (`--cpus 0.1 --memory 512m`)",
+            "",
+            "| Metric | Value |",
+            "|---|---|",
+            f"| Image size | {results['image_size_mb']} MB ({results['image_size_bytes']} bytes) |",
+            f"| Cold startup to `/ready` | {results['startup_seconds']} s |",
+            f"| `POST /api/v1/simulate` median (200 reqs) | {results['latency_median_ms']} ms |",
+            f"| `POST /api/v1/simulate` p95 (200 reqs) | {results['latency_p95_ms']} ms |",
+            f"| Peak memory (cgroup `{cgroup_source}`) | {results['memory_cgroup_peak_mib']} MiB |",
+            f"| Memory sample (`docker stats`) | {results['memory_docker_stats_mib']} MiB |",
+            f"| Memory measurement ratio | {results['memory_ratio']}x |",
+            "",
+        ]
+    )
+    with Path(summary_path).open("a", encoding="utf-8") as fh:
+        fh.write(table)
+PY

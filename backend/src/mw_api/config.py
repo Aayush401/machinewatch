@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     rate_limit: str = Field(default="60/minute", alias="RATE_LIMIT")
     predict_rate_limit: str = Field(default="30/minute", alias="PREDICT_RATE_LIMIT")
     simulate_rate_limit: str = Field(default="120/minute", alias="SIMULATE_RATE_LIMIT")
+    rate_limit_disabled_for_bench: bool = Field(
+        default=False,
+        alias="RATE_LIMIT_DISABLED_FOR_BENCH",
+    )
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     db_connect_timeout: int = Field(default=10, ge=1, alias="DB_CONNECT_TIMEOUT")
     db_retry_attempts: int = Field(default=3, ge=1, alias="DB_RETRY_ATTEMPTS")

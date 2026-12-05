@@ -83,3 +83,59 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+
+  docker-bench:
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: machinewatch
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d machinewatch"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      CI_DATABASE_URL: postgresql://ci_user:ci_password@127.0.0.1:5432/machinewatch
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build backend Docker image
+        run: docker build -t machinewatch:ci .
+
+      - name: Apply migrations via container and seed demo data
+        run: |
+          docker run --rm --network host \
+            -e DATABASE_URL="${{ env.CI_DATABASE_URL }}" \
+            machinewatch:ci python -m mw_api.seeding
+
+      - name: Run throttled container and benchmark
+        run: |
+          docker run -d --name mw-bench --network host --cpus 0.1 --memory 512m \
+            -e DATABASE_URL="${{ env.CI_DATABASE_URL }}" \
+            -e CORS_ORIGINS=http://localhost:5173 \
+            -e RATE_LIMIT_DISABLED_FOR_BENCH=true \
+            machinewatch:ci
+          bash scripts/bench_docker.sh mw-bench machinewatch:ci http://127.0.0.1:8000 bench-results.json
+
+      - name: Print container logs and clean up
+        if: always()
+        run: |
+          docker logs mw-bench || true
+          docker rm -f mw-bench || true
+
+      - name: Upload Docker benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-bench-results
+          path: bench-results.json
