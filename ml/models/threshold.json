@@ -1,0 +1,172 @@
+{
+  "model": "lgbm",
+  "feature_set": "PHYSICS",
+  "n_train": 6000,
+  "n_val": 2000,
+  "val_failures": 45,
+  "cost_ratios": [
+    5,
+    10,
+    20
+  ],
+  "primary_cost_ratio": 10,
+  "adopted_version": "uncalibrated",
+  "primary_threshold": 0.33049042460784406,
+  "calibration": {
+    "method": "sigmoid",
+    "cv_folds": 5,
+    "cv_seed": 0,
+    "uncalibrated_val_brier": 0.007041614868194723,
+    "cv_calibrated_val_brier": 0.007319120148587407,
+    "brier_diff_cv_minus_uncal": 0.0002775052803926847,
+    "full_val_calibrated_brier": 0.0072127618318973035,
+    "uncalibrated_val_ece": 0.006092482887988697,
+    "cv_calibrated_val_ece": 0.0030683929871448013,
+    "full_val_calibrated_ece": 0.002672924998862966,
+    "adopt_calibration": false,
+    "decision": "rejected",
+    "platt_a": -0.6291096471000129,
+    "platt_b": 0.5321390572113118,
+    "fold_briers": [
+      {
+        "fold": 1,
+        "n_val": 400,
+        "val_failures": 9,
+        "uncalibrated_brier": 0.012578524931575798,
+        "calibrated_brier": 0.01206531339788298,
+        "platt_a": -0.6522055629964778,
+        "platt_b": 0.5035540223392662
+      },
+      {
+        "fold": 2,
+        "n_val": 400,
+        "val_failures": 9,
+        "uncalibrated_brier": 0.0077800263349124986,
+        "calibrated_brier": 0.008236967212809277,
+        "platt_a": -0.608644699282045,
+        "platt_b": 0.6956272669586061
+      },
+      {
+        "fold": 3,
+        "n_val": 400,
+        "val_failures": 9,
+        "uncalibrated_brier": 0.0007330674582088081,
+        "calibrated_brier": 0.0016582146252099464,
+        "platt_a": -0.5825713233079568,
+        "platt_b": 0.6110138572805389
+      },
+      {
+        "fold": 4,
+        "n_val": 400,
+        "val_failures": 9,
+        "uncalibrated_brier": 0.005813876890082555,
+        "calibrated_brier": 0.006798777258492879,
+        "platt_a": -0.6149923324761138,
+        "platt_b": 0.6024363700934073
+      },
+      {
+        "fold": 5,
+        "n_val": 400,
+        "val_failures": 9,
+        "uncalibrated_brier": 0.008302578726193947,
+        "calibrated_brier": 0.007836328248541956,
+        "platt_a": -0.6453657209525062,
+        "platt_b": 0.4050059568829812
+      }
+    ]
+  },
+  "val_metrics_uncalibrated": {
+    "pr_auc": 0.8128375101108785,
+    "roc_auc": 0.9555953395851094,
+    "brier": 0.007041614868194723,
+    "recall_at_precision_0_5": 0.8,
+    "recall_at_0_5": 0.7333333333333333,
+    "precision_at_0_5": 0.9428571428571428,
+    "ece": 0.006092482887988697
+  },
+  "val_metrics_calibrated_full_val": {
+    "pr_auc": 0.8128375101108785,
+    "roc_auc": 0.9555953395851094,
+    "brier": 0.0072127618318973035,
+    "recall_at_precision_0_5": 0.8,
+    "recall_at_0_5": 0.6666666666666666,
+    "precision_at_0_5": 0.9375,
+    "ece": 0.002672924998862966
+  },
+  "thresholds_uncalibrated": {
+    "5": {
+      "threshold": 0.33049042460784406,
+      "tp": 34,
+      "fp": 3,
+      "fn": 11,
+      "tn": 1952,
+      "precision": 0.918918918918919,
+      "recall": 0.7555555555555555,
+      "total_cost": 58,
+      "expected_cost_per_run": 0.029,
+      "cost_ratio": 5
+    },
+    "10": {
+      "threshold": 0.33049042460784406,
+      "tp": 34,
+      "fp": 3,
+      "fn": 11,
+      "tn": 1952,
+      "precision": 0.918918918918919,
+      "recall": 0.7555555555555555,
+      "total_cost": 113,
+      "expected_cost_per_run": 0.0565,
+      "cost_ratio": 10
+    },
+    "20": {
+      "threshold": 0.009807365451641953,
+      "tp": 40,
+      "fp": 81,
+      "fn": 5,
+      "tn": 1874,
+      "precision": 0.3305785123966942,
+      "recall": 0.8888888888888888,
+      "total_cost": 181,
+      "expected_cost_per_run": 0.0905,
+      "cost_ratio": 20
+    }
+  },
+  "thresholds_calibrated": {
+    "5": {
+      "threshold": 0.27363248432482695,
+      "tp": 34,
+      "fp": 3,
+      "fn": 11,
+      "tn": 1952,
+      "precision": 0.918918918918919,
+      "recall": 0.7555555555555555,
+      "total_cost": 58,
+      "expected_cost_per_run": 0.029,
+      "cost_ratio": 5
+    },
+    "10": {
+      "threshold": 0.27363248432482695,
+      "tp": 34,
+      "fp": 3,
+      "fn": 11,
+      "tn": 1952,
+      "precision": 0.918918918918919,
+      "recall": 0.7555555555555555,
+      "total_cost": 113,
+      "expected_cost_per_run": 0.0565,
+      "cost_ratio": 10
+    },
+    "20": {
+      "threshold": 0.03120929119769819,
+      "tp": 40,
+      "fp": 81,
+      "fn": 5,
+      "tn": 1874,
+      "precision": 0.3305785123966942,
+      "recall": 0.8888888888888888,
+      "total_cost": 181,
+      "expected_cost_per_run": 0.0905,
+      "cost_ratio": 20
+    }
+  }
+}
