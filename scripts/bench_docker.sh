@@ -98,6 +98,20 @@ def post_json(path: str, data: bytes, expected_status: int = 200) -> float:
     return (time.perf_counter() - t0) * 1000.0
 
 
+def post_json_body(path: str, data: bytes, expected_status: int = 200) -> dict:
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        body = resp.read()
+        if resp.status != expected_status:
+            raise RuntimeError(f"Expected {expected_status} on {path}, got {resp.status}: {body!r}")
+        return json.loads(body.decode("utf-8"))
+
+
 def parse_size_bytes(token: str) -> int:
     match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$", token)
     if not match:
@@ -133,7 +147,8 @@ bench_password = f"bench-{uuid.uuid4().hex}-passphrase"
 auth_payload = json.dumps({"username": bench_username, "password": bench_password}).encode("utf-8")
 
 print(f"Registering ephemeral bench user {bench_username} ...")
-post_json("/api/v1/auth/register", auth_payload, expected_status=201)
+reg_resp = post_json_body("/api/v1/auth/register", auth_payload, expected_status=201)
+bench_token = reg_resp["access_token"]
 
 login_latencies_ms: list[float] = []
 stats_mem_bytes: int | None = None
@@ -152,6 +167,39 @@ for i in range(20):
         stats_raw = proc.stdout.strip()
         used_part = stats_raw.split("/")[0].strip()
         stats_mem_bytes = parse_size_bytes(used_part)
+
+# Generate synthetic 1000-row CSV inside schema bounds and time upload + scoring.
+csv_lines = ["type,air_temperature_k,process_temperature_k,rotational_speed_rpm,torque_nm,tool_wear_min,run_label"]
+for idx in range(1000):
+    mtype = ("L", "M", "H")[idx % 3]
+    air = 298.0 + (idx % 5) * 0.5
+    proc_t = air + 9.5
+    rpm = 1350 + (idx % 10) * 25
+    torque = 38.0 + (idx % 8) * 3.0
+    wear = 10 + (idx % 200)
+    csv_lines.append(f"{mtype},{air:.1f},{proc_t:.1f},{rpm},{torque:.1f},{wear},bench_{idx}")
+batch_bytes = ("\n".join(csv_lines) + "\n").encode("utf-8")
+
+print("Uploading 1000-row synthetic CSV to POST /api/v1/batches ...")
+batch_req = urllib.request.Request(
+    f"{base_url}/api/v1/batches?filename=bench_1000.csv",
+    data=batch_bytes,
+    method="POST",
+    headers={
+        "Content-Type": "text/csv",
+        "Accept": "application/json",
+        "Authorization": f"Bearer {bench_token}",
+    },
+)
+t_batch_start = time.perf_counter()
+with urllib.request.urlopen(batch_req, timeout=120) as b_resp:
+    b_body = json.loads(b_resp.read().decode("utf-8"))
+    if b_resp.status != 201:
+        raise RuntimeError(f"Expected 201 on batch upload, got {b_resp.status}")
+batch_upload_seconds = round(time.perf_counter() - t_batch_start, 3)
+batch_scored_rows = int(b_body["scored_rows"])
+if batch_scored_rows != 1000:
+    raise RuntimeError(f"Expected 1000 scored rows, got {batch_scored_rows}")
 
 if stats_mem_bytes is None:
     raise RuntimeError("Failed to capture docker stats memory sample during login load.")
@@ -217,6 +265,8 @@ results = {
     "login_timed_requests": len(login_latencies_ms),
     "login_median_ms": login_median_ms,
     "login_p95_ms": login_p95_ms,
+    "batch_upload_seconds": batch_upload_seconds,
+    "batch_scored_rows": batch_scored_rows,
     "cgroup_source": cgroup_source,
     "memory_cgroup_peak_bytes": cgroup_peak_bytes,
     "memory_cgroup_peak_mib": round(cgroup_peak_bytes / (1024**2), 2),
@@ -242,7 +292,8 @@ if summary_path:
             f"| `POST /api/v1/simulate` p95 (200 reqs) | {results['latency_p95_ms']} ms |",
             f"| `POST /api/v1/auth/login` median (20 reqs) | {results['login_median_ms']} ms |",
             f"| `POST /api/v1/auth/login` p95 (20 reqs) | {results['login_p95_ms']} ms |",
-            f"| Peak memory after logins (cgroup `{cgroup_source}`) | {results['memory_cgroup_peak_mib']} MiB |",
+            f"| 1,000-row batch upload (`scored_rows={results['batch_scored_rows']}`) | {results['batch_upload_seconds']} s |",
+            f"| Peak memory after logins & batch (cgroup `{cgroup_source}`) | {results['memory_cgroup_peak_mib']} MiB |",
             f"| Memory sample (`docker stats`) | {results['memory_docker_stats_mib']} MiB |",
             f"| Memory measurement ratio | {results['memory_ratio']}x |",
             "",

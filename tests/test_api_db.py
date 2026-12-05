@@ -70,12 +70,16 @@ def db_engine(test_db_url: str) -> Generator[Engine, None, None]:
 def clean_db(db_engine: Engine) -> Generator[Engine, None, None]:
     with db_engine.begin() as conn:
         conn.execute(
-            text("TRUNCATE TABLE audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE TABLE batches, audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE"
+            )
         )
     yield db_engine
     with db_engine.begin() as conn:
         conn.execute(
-            text("TRUNCATE TABLE audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE TABLE batches, audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE"
+            )
         )
 
 
@@ -147,8 +151,13 @@ def test_alembic_downgrade_upgrade_round_trip(test_db_url: str, db_engine: Engin
                 )
             ).all()
         }
-    assert {"model_versions", "machines", "predictions", "users", "audit_log"}.issubset(tables)
+    assert {"model_versions", "machines", "predictions", "users", "audit_log", "batches"}.issubset(
+        tables
+    )
     assert "user_id" in pred_cols
+    assert "batch_id" in pred_cols
+    assert "row_number" in pred_cols
+    assert "run_label" in pred_cols
 
 
 def test_alembic_keeps_mw_api_logger_enabled(test_db_url: str, db_engine: Engine) -> None:

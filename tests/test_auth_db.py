@@ -72,7 +72,9 @@ def auth_db_engine(test_db_url: str) -> Generator[Engine, None, None]:
 def clean_auth_db(auth_db_engine: Engine) -> Generator[Engine, None, None]:
     with auth_db_engine.begin() as conn:
         conn.execute(
-            text("TRUNCATE TABLE audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE TABLE batches, audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE"
+            )
         )
     session_factory = create_session_factory(auth_db_engine)
     with session_factory() as session:
@@ -80,7 +82,9 @@ def clean_auth_db(auth_db_engine: Engine) -> Generator[Engine, None, None]:
     yield auth_db_engine
     with auth_db_engine.begin() as conn:
         conn.execute(
-            text("TRUNCATE TABLE audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE")
+            text(
+                "TRUNCATE TABLE batches, audit_log, predictions, machines, model_versions, users RESTART IDENTITY CASCADE"
+            )
         )
 
 

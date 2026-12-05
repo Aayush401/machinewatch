@@ -83,6 +83,10 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
+    batches: Mapped[list[Batch]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
     audit_entries: Mapped[list[AuditLog]] = relationship(back_populates="user")
 
 
@@ -92,7 +96,7 @@ class AuditLog(Base):
     __tablename__ = "audit_log"
     __table_args__ = (
         CheckConstraint(
-            "action IN ('user.register', 'auth.login.success', 'auth.login.failure', 'prediction.create')",
+            "action IN ('user.register', 'auth.login.success', 'auth.login.failure', 'prediction.create', 'batch.create')",
             name="action_valid",
         ),
         Index("ix_audit_log_user_created_desc", "user_id", text("created_at DESC")),
@@ -146,6 +150,7 @@ class ModelVersion(Base):
     )
 
     predictions: Mapped[list[Prediction]] = relationship(back_populates="model_version_rel")
+    batches: Mapped[list[Batch]] = relationship(back_populates="model_version_rel")
 
 
 class Machine(Base):
@@ -174,8 +179,61 @@ class Machine(Base):
     predictions: Mapped[list[Prediction]] = relationship(back_populates="machine")
 
 
+class Batch(Base):
+    """User-owned batch CSV upload summary and capped row validation errors."""
+
+    __tablename__ = "batches"
+    __table_args__ = (
+        CheckConstraint(
+            "total_rows >= 0 AND scored_rows >= 0 AND invalid_rows >= 0 AND alert_count >= 0",
+            name="counts_non_negative",
+        ),
+        CheckConstraint("scored_rows + invalid_rows = total_rows", name="counts_sum_valid"),
+        Index("ix_batches_user_created_desc", "user_id", text("created_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    filename: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    model_version_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("model_versions.id"),
+        nullable=False,
+    )
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    scored_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    invalid_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    alert_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    errors_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+
+    user: Mapped[User] = relationship(back_populates="batches")
+    model_version_rel: Mapped[ModelVersion] = relationship(back_populates="batches")
+    predictions: Mapped[list[Prediction]] = relationship(
+        back_populates="batch",
+        cascade="all, delete-orphan",
+    )
+
+
 class Prediction(Base):
-    """Stored single-run telemetry inputs and model prediction outputs."""
+    """Stored single-run or batch-row telemetry inputs and model prediction outputs."""
 
     __tablename__ = "predictions"
     __table_args__ = (
@@ -215,6 +273,7 @@ class Prediction(Base):
         Index("ix_predictions_created_at_desc", text("created_at DESC")),
         Index("ix_predictions_machine_created_desc", "machine_id", text("created_at DESC")),
         Index("ix_predictions_user_created_desc", "user_id", text("created_at DESC")),
+        Index("ix_predictions_batch_row", "batch_id", "row_number"),
         Index(
             "ix_predictions_alert_true",
             "alert",
@@ -248,6 +307,13 @@ class Prediction(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=True,
     )
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("batches.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    row_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    run_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
     type: Mapped[str] = mapped_column(String(1), nullable=False)
     air_temperature_k: Mapped[float] = mapped_column(Float, nullable=False)
     process_temperature_k: Mapped[float] = mapped_column(Float, nullable=False)
@@ -268,3 +334,4 @@ class Prediction(Base):
     model_version_rel: Mapped[ModelVersion] = relationship(back_populates="predictions")
     machine: Mapped[Machine | None] = relationship(back_populates="predictions")
     user: Mapped[User | None] = relationship(back_populates="predictions")
+    batch: Mapped[Batch | None] = relationship(back_populates="predictions")

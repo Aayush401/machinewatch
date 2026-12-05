@@ -25,6 +25,15 @@ const RegisterPage = lazy(() =>
 const ActivityPage = lazy(() =>
   import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })),
 )
+const BatchesPage = lazy(() =>
+  import('./pages/BatchesPage').then((m) => ({ default: m.BatchesPage })),
+)
+const BatchUploadPage = lazy(() =>
+  import('./pages/BatchUploadPage').then((m) => ({ default: m.BatchUploadPage })),
+)
+const BatchDetailPage = lazy(() =>
+  import('./pages/BatchDetailPage').then((m) => ({ default: m.BatchDetailPage })),
+)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -96,6 +105,36 @@ export function App() {
                   <RequireAuth>
                     <Suspense fallback={<RouteFallback />}>
                       <ActivityPage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/batches"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <BatchesPage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/batches/new"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <BatchUploadPage />
+                    </Suspense>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/batches/:id"
+                element={
+                  <RequireAuth>
+                    <Suspense fallback={<RouteFallback />}>
+                      <BatchDetailPage />
                     </Suspense>
                   </RequireAuth>
                 }

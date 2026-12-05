@@ -92,3 +92,13 @@ Record key technical and product decisions here.
   - **Bearer JWT without cookies/refresh**: Issue short-lived `HS256` JWTs (`30` minutes default, `sub`/`iat`/`exp`/`jti`) stored in React memory + `sessionStorage` with explicit `Authorization` CORS header and `allow_credentials=False`.
   - **Ownership & Audit**: Scope `predictions` (`user_id` nullable FK with `ON DELETE CASCADE`; legacy `NULL` rows hidden and `404` on cross-user access) and write sanitized `audit_log` entries (`user.register`, `auth.login.success`, `auth.login.failure`, `prediction.create`) without storing passwords, tokens, hashes, or IPs.
 - **Consequences**: Clean cross-origin authentication without SMTP or cookie-domain complexity, strict per-user data isolation, and predictable memory footprint (< 400 MiB under CI `--cpus 0.1 --memory 512m`); trade-offs (no password reset, XSS readability of `sessionStorage`, single-instance lockouts) are documented in `docs/AUTH_DESIGN.md`.
+
+### ADR-011 — Synchronous Text/CSV Batch Scoring, Per-User Quotas, and Formula Quoting
+- **Date**: 2026-12-05
+- **Status**: Accepted
+- **Context**: Users need to score multi-row telemetry files (up to 1,000 runs) without adding a background worker queue, multipart library (`python-multipart`), or heavy frontend CSV parsing library.
+- **Decision**:
+  - **Streaming `text/csv` upload**: Accept raw `text/csv` streamed up to `512 KB` / `1,000` rows, parsed with Python stdlib `csv.reader` and validated row-by-row via `RunInput`, collecting up to `50` errors while scoring all valid rows in one `Predictor.predict_batch` call.
+  - **Storage quotas & cascade deletion**: Enforce max `20` batches and `10,000` stored predictions per user (`409` on overflow), with `ON DELETE CASCADE` on `predictions.batch_id` so deleting a batch frees prediction quota immediately.
+  - **CSV injection defense & filename sanitisation**: Strip path/control chars from `?filename=` and prefix exported text cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` with `'`.
+- **Consequences**: Zero extra Python or npm dependencies and fast vectorised scoring; uploads hold the single `uvicorn` worker while scoring and persist synchronously (`docs/BATCH_DESIGN.md`).

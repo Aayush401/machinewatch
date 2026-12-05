@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     simulate_rate_limit: str = Field(default="120/minute", alias="SIMULATE_RATE_LIMIT")
     register_rate_limit: str = Field(default="5/hour", alias="REGISTER_RATE_LIMIT")
     login_rate_limit: str = Field(default="10/minute", alias="LOGIN_RATE_LIMIT")
+    batch_rate_limit: str = Field(default="10/hour", alias="BATCH_RATE_LIMIT")
     rate_limit_disabled_for_bench: bool = Field(
         default=False,
         alias="RATE_LIMIT_DISABLED_FOR_BENCH",

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 import pandas as pd
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -21,20 +21,39 @@ from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, func, insert, select
 from sqlalchemy.exc import IntegrityError as SAIntegrityError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from mw_api.auth_limits import LoginLockoutTracker
+from mw_api.auth_limits import LoginLockoutTracker, SlidingWindowTracker
+from mw_api.batches import (
+    MAX_BATCHES_PER_USER,
+    MAX_PREDICTIONS_PER_USER,
+    MAX_STORED_ERRORS,
+    TEMPLATE_CSV_TEXT,
+    CsvValidationError,
+    PayloadTooLargeError,
+    build_export_csv,
+    parse_and_validate_csv,
+    read_csv_stream_limited,
+    sanitize_filename,
+)
 from mw_api.config import Settings
 from mw_api.db import connect_with_retry, create_db_engine, create_session_factory
 from mw_api.logging_config import configure_logging, request_id_ctx
-from mw_api.models import AuditLog, Machine, ModelVersion, Prediction, User
+from mw_api.models import AuditLog, Batch, Machine, ModelVersion, Prediction, User
 from mw_api.schemas import (
     AuditEntryResponse,
     AuditPageResponse,
+    BatchCreateResponse,
+    BatchDetailResponse,
+    BatchPageResponse,
+    BatchPredictionRowResponse,
+    BatchRowError,
+    BatchSummaryResponse,
     ErrorBody,
     ErrorResponse,
     LoginRequest,
@@ -47,6 +66,7 @@ from mw_api.schemas import (
     PredictionResponse,
     PredictRequest,
     RegisterRequest,
+    RiskBandCounts,
     SimulateResponse,
     TokenResponse,
     UserResponse,
@@ -240,7 +260,9 @@ def _verify_model_integrity_on_disk(app: FastAPI) -> Predictor:
     return predictor
 
 
-def _derived_from_row(row: Prediction) -> DerivedFeatures:
+def _derived_from_rows(rows: list[Prediction]) -> list[DerivedFeatures]:
+    if not rows:
+        return []
     raw_df = pd.DataFrame(
         [
             {
@@ -251,13 +273,84 @@ def _derived_from_row(row: Prediction) -> DerivedFeatures:
                 "Torque [Nm]": row.torque_nm,
                 "Tool wear [min]": row.tool_wear_min,
             }
+            for row in rows
         ]
     )
     phys = build_model_input_frame(raw_df, feature_set="PHYSICS")
-    return DerivedFeatures(
-        power_w=float(phys.iloc[0]["power_w"]),
-        temp_diff_k=float(phys.iloc[0]["temp_diff_k"]),
-        wear_x_torque=float(phys.iloc[0]["wear_x_torque"]),
+    return [
+        DerivedFeatures(
+            power_w=float(phys.iloc[idx]["power_w"]),
+            temp_diff_k=float(phys.iloc[idx]["temp_diff_k"]),
+            wear_x_torque=float(phys.iloc[idx]["wear_x_torque"]),
+        )
+        for idx in range(len(rows))
+    ]
+
+
+def _derived_from_row(row: Prediction) -> DerivedFeatures:
+    return _derived_from_rows([row])[0]
+
+
+def _parse_rate_limit_spec(spec: str) -> tuple[int, int]:
+    count_str, _, unit = spec.strip().partition("/")
+    count = int(count_str)
+    unit_map = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
+    return count, unit_map.get(unit.lower(), 3600)
+
+
+def _batch_row_to_response(
+    row: Prediction,
+    *,
+    machine_name: str | None,
+    model_version: str | None,
+    derived_features: DerivedFeatures,
+) -> BatchPredictionRowResponse:
+    return BatchPredictionRowResponse(
+        id=row.id,
+        row_number=row.row_number,
+        run_label=row.run_label,
+        machine_id=row.machine_id,
+        machine_name=machine_name,
+        type=row.type,  # type: ignore[arg-type]
+        air_temperature_k=row.air_temperature_k,
+        process_temperature_k=row.process_temperature_k,
+        rotational_speed_rpm=row.rotational_speed_rpm,
+        torque_nm=row.torque_nm,
+        tool_wear_min=row.tool_wear_min,
+        failure_probability=row.failure_probability,
+        alert=row.alert,
+        risk_band=row.risk_band,  # type: ignore[arg-type]
+        threshold_used=row.threshold_used,
+        model_version=model_version,
+        warnings=dict(row.warnings or {}),
+        derived_features=derived_features,
+    )
+
+
+def _batch_to_summary(
+    batch: Batch,
+    *,
+    model_version: str,
+    band_counts: RiskBandCounts,
+) -> BatchSummaryResponse:
+    return BatchSummaryResponse(
+        id=batch.id,
+        filename=batch.filename,
+        created_at=batch.created_at,
+        model_version=model_version,
+        total_rows=batch.total_rows,
+        scored_rows=batch.scored_rows,
+        invalid_rows=batch.invalid_rows,
+        alert_count=batch.alert_count,
+        risk_band_counts=band_counts,
+        errors=[
+            BatchRowError(
+                row=int(err.get("row", 0)),
+                field=str(err.get("field", "row")),
+                message=str(err.get("message", "")),
+            )
+            for err in list(batch.errors_json or [])[:MAX_STORED_ERRORS]
+        ],
     )
 
 
@@ -274,6 +367,9 @@ def _prediction_to_response(
         model_version=model_version,
         machine_id=row.machine_id,
         user_id=row.user_id,
+        batch_id=row.batch_id,
+        row_number=row.row_number,
+        run_label=row.run_label,
         type=row.type,  # type: ignore[arg-type]
         air_temperature_k=row.air_temperature_k,
         process_temperature_k=row.process_temperature_k,
@@ -379,6 +475,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.settings = cfg
     app.state.lockout = LoginLockoutTracker()
+    batch_max_events, batch_window_s = _parse_rate_limit_spec(cfg.batch_rate_limit)
+    app.state.batch_user_limiter = SlidingWindowTracker(
+        max_events=batch_max_events,
+        window_seconds=batch_window_s,
+    )
     manifest, summary, predictor, model_err = _load_manifest_and_predictor(cfg)
     app.state.manifest = manifest
     app.state.model_summary = summary
@@ -407,7 +508,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=cfg.get_cors_origins(),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
 
@@ -496,6 +597,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Retry-After": str(exc.retry_after)},
         )
 
+    @app.exception_handler(PayloadTooLargeError)
+    async def payload_too_large_handler(
+        _request: Request,
+        exc: PayloadTooLargeError,
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            code="payload_too_large",
+            message=str(exc),
+        )
+
+    @app.exception_handler(CsvValidationError)
+    async def csv_validation_handler(
+        _request: Request,
+        exc: CsvValidationError,
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="validation_error",
+            message=str(exc),
+        )
+
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(
         _request: Request,
@@ -505,6 +628,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             401: "unauthorized",
             404: "not_found",
             409: "conflict",
+            413: "payload_too_large",
+            415: "unsupported_media_type",
             422: "validation_error",
             429: "rate_limit_exceeded",
             503: "service_unavailable",
@@ -1111,5 +1236,545 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for row in rows
         ]
         return MachineListResponse(total=len(items), items=items)
+
+    def _process_batch_sync(
+        *,
+        raw_bytes: bytes,
+        safe_filename: str,
+        current_user: User,
+        predictor_obj: Predictor,
+    ) -> BatchCreateResponse:
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                active_model = session.scalar(
+                    select(ModelVersion).where(
+                        ModelVersion.version == predictor_obj.model_version,
+                        ModelVersion.is_active.is_(True),
+                    )
+                )
+                if active_model is None:
+                    raise ServiceUnavailableError(
+                        "Active model version is not seeded in model_versions."
+                    )
+
+                existing_batches = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(Batch)
+                        .where(Batch.user_id == current_user.id)
+                    )
+                    or 0
+                )
+                if existing_batches >= MAX_BATCHES_PER_USER:
+                    raise ConflictError(
+                        f"Batch quota reached (max {MAX_BATCHES_PER_USER} batches per user). "
+                        "Delete an older batch first."
+                    )
+
+                existing_predictions = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(Prediction)
+                        .where(Prediction.user_id == current_user.id)
+                    )
+                    or 0
+                )
+                if existing_predictions >= MAX_PREDICTIONS_PER_USER:
+                    raise ConflictError(
+                        f"Prediction storage quota reached (max {MAX_PREDICTIONS_PER_USER:,} runs per user)."
+                    )
+
+                machine_rows = session.scalars(select(Machine)).all()
+                machine_map = {m.name: m.id for m in machine_rows}
+                machine_id_to_name = {m.id: m.name for m in machine_rows}
+
+                parsed = parse_and_validate_csv(raw_bytes, machine_map=machine_map)
+                if existing_predictions + len(parsed.valid_rows) > MAX_PREDICTIONS_PER_USER:
+                    remaining = max(0, MAX_PREDICTIONS_PER_USER - existing_predictions)
+                    raise ConflictError(
+                        f"Prediction storage quota exceeded: {len(parsed.valid_rows)} valid rows "
+                        f"exceed remaining allowance ({remaining} of {MAX_PREDICTIONS_PER_USER:,})."
+                    )
+
+                preds = (
+                    predictor_obj.predict_batch([item.run_input for item in parsed.valid_rows])
+                    if parsed.valid_rows
+                    else []
+                )
+
+                band_counts = {"low": 0, "medium": 0, "high": 0}
+                alert_count = 0
+                for p in preds:
+                    band_counts[p.risk_band] += 1
+                    if p.alert:
+                        alert_count += 1
+
+                batch = Batch(
+                    id=uuid.uuid4(),
+                    user_id=current_user.id,
+                    filename=safe_filename,
+                    model_version_id=active_model.id,
+                    total_rows=parsed.total_rows,
+                    scored_rows=len(parsed.valid_rows),
+                    invalid_rows=parsed.invalid_row_count,
+                    alert_count=alert_count,
+                    errors_json=parsed.errors[:MAX_STORED_ERRORS],
+                )
+                session.add(batch)
+                session.flush()
+
+                pred_dicts: list[dict[str, Any]] = []
+                records_with_preds: list[tuple[dict[str, Any], Any]] = []
+                for item, pred in zip(parsed.valid_rows, preds):
+                    row_dict = {
+                        "id": uuid.uuid4(),
+                        "model_version_id": active_model.id,
+                        "machine_id": item.machine_id,
+                        "user_id": current_user.id,
+                        "batch_id": batch.id,
+                        "row_number": item.row_number,
+                        "run_label": item.run_label,
+                        "type": item.run_input.type,
+                        "air_temperature_k": item.run_input.air_temperature_k,
+                        "process_temperature_k": item.run_input.process_temperature_k,
+                        "rotational_speed_rpm": item.run_input.rotational_speed_rpm,
+                        "torque_nm": item.run_input.torque_nm,
+                        "tool_wear_min": item.run_input.tool_wear_min,
+                        "failure_probability": pred.failure_probability,
+                        "alert": pred.alert,
+                        "risk_band": pred.risk_band,
+                        "threshold_used": pred.threshold_used,
+                        "warnings": pred.warnings,
+                    }
+                    pred_dicts.append(row_dict)
+                    records_with_preds.append((row_dict, pred))
+
+                for chunk_start in range(0, len(pred_dicts), 500):
+                    session.execute(
+                        insert(Prediction).values(pred_dicts[chunk_start : chunk_start + 500])
+                    )
+
+                session.add(
+                    AuditLog(
+                        user_id=current_user.id,
+                        action="batch.create",
+                        entity_type="batch",
+                        entity_id=str(batch.id),
+                        details={
+                            "total_rows": batch.total_rows,
+                            "scored_rows": batch.scored_rows,
+                            "invalid_rows": batch.invalid_rows,
+                            "alert_count": batch.alert_count,
+                        },
+                    )
+                )
+                session.commit()
+                session.refresh(batch)
+
+                top_pairs = sorted(
+                    records_with_preds,
+                    key=lambda pair: (-float(pair[0]["failure_probability"]), int(pair[0]["row_number"] or 0)),
+                )[:10]
+                top_rows = [
+                    BatchPredictionRowResponse(
+                        id=rec["id"],
+                        row_number=rec["row_number"],
+                        run_label=rec["run_label"],
+                        machine_id=rec["machine_id"],
+                        machine_name=machine_id_to_name.get(rec["machine_id"])
+                        if rec["machine_id"] is not None
+                        else None,
+                        type=rec["type"],
+                        air_temperature_k=rec["air_temperature_k"],
+                        process_temperature_k=rec["process_temperature_k"],
+                        rotational_speed_rpm=rec["rotational_speed_rpm"],
+                        torque_nm=rec["torque_nm"],
+                        tool_wear_min=rec["tool_wear_min"],
+                        failure_probability=rec["failure_probability"],
+                        alert=rec["alert"],
+                        risk_band=rec["risk_band"],
+                        threshold_used=rec["threshold_used"],
+                        model_version=active_model.version,
+                        warnings=dict(rec["warnings"] or {}),
+                        derived_features=pred.derived_features,
+                    )
+                    for rec, pred in top_pairs
+                ]
+                summary_obj = _batch_to_summary(
+                    batch,
+                    model_version=active_model.version,
+                    band_counts=RiskBandCounts(**band_counts),
+                )
+                return BatchCreateResponse(
+                    **summary_obj.model_dump(),
+                    top_risk_rows=top_rows,
+                )
+        except (ConflictError, CsvValidationError, ServiceUnavailableError):
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("batch_create_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+    @app.post(
+        "/api/v1/batches",
+        response_model=BatchCreateResponse,
+        status_code=status.HTTP_201_CREATED,
+        summary="Upload and score CSV batch",
+        description="Stream up to 512 KB / 1,000 rows of text/csv, validate each row, score valid rows vectorized, and store summary + predictions.",
+        tags=["Batches"],
+    )
+    @limiter.limit(cfg.batch_rate_limit)
+    async def create_batch(
+        request: Request,
+        current_user: Annotated[User, Depends(require_current_user)],
+        filename: Annotated[str | None, Query(max_length=256)] = None,
+    ) -> BatchCreateResponse:
+        """Upload text/csv batch, validate, score in one Predictor call, and persist."""
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type != "text/csv":
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail="Content-Type must be text/csv.",
+            )
+
+        user_limiter: SlidingWindowTracker = request.app.state.batch_user_limiter
+        user_key = str(current_user.id)
+        if not cfg.rate_limit_disabled_for_bench:
+            retry_after = user_limiter.check_limited(user_key)
+            if retry_after is not None:
+                raise LockoutError(
+                    "Batch upload limit exceeded for this account. Try again later.",
+                    retry_after=retry_after,
+                )
+
+        raw_bytes = await read_csv_stream_limited(request)
+        predictor_obj: Predictor | None = getattr(app.state, "predictor", None)
+        if predictor_obj is None:
+            predictor_obj = _verify_model_integrity_on_disk(app)
+
+        safe_name = sanitize_filename(filename)
+        result = await run_in_threadpool(
+            _process_batch_sync,
+            raw_bytes=raw_bytes,
+            safe_filename=safe_name,
+            current_user=current_user,
+            predictor_obj=predictor_obj,
+        )
+        if not cfg.rate_limit_disabled_for_bench:
+            user_limiter.record(user_key)
+        return result
+
+    @app.get(
+        "/api/v1/batches/template.csv",
+        summary="Download CSV upload template",
+        description="Return CSV header plus three synthetic made-up example rows.",
+        tags=["Batches"],
+    )
+    def download_batch_template(
+        current_user: Annotated[User, Depends(require_current_user)],
+    ) -> Response:
+        """Return CSV template with three clearly made-up example rows."""
+        _ = current_user
+        return Response(
+            content=TEMPLATE_CSV_TEXT,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="machinewatch_template.csv"'},
+        )
+
+    @app.get(
+        "/api/v1/batches",
+        response_model=BatchPageResponse,
+        summary="List own batches",
+        description="Return paginated batch upload summaries for the signed-in user ordered newest first.",
+        tags=["Batches"],
+    )
+    def list_batches(
+        request: Request,
+        current_user: Annotated[User, Depends(require_current_user)],
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> BatchPageResponse:
+        """List signed-in user's batches with risk band counts."""
+        _ = request
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                total = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(Batch)
+                        .where(Batch.user_id == current_user.id)
+                    )
+                    or 0
+                )
+                batches = session.scalars(
+                    select(Batch)
+                    .where(Batch.user_id == current_user.id)
+                    .order_by(Batch.created_at.desc())
+                    .limit(limit)
+                    .offset(offset)
+                ).all()
+                version_map = {
+                    mv.id: mv.version
+                    for mv in session.scalars(select(ModelVersion)).all()
+                }
+                batch_ids = [b.id for b in batches]
+                counts_by_batch: dict[uuid.UUID, dict[str, int]] = {
+                    bid: {"low": 0, "medium": 0, "high": 0} for bid in batch_ids
+                }
+                if batch_ids:
+                    grouped = session.execute(
+                        select(Prediction.batch_id, Prediction.risk_band, func.count())
+                        .where(
+                            Prediction.batch_id.in_(batch_ids),
+                            Prediction.user_id == current_user.id,
+                        )
+                        .group_by(Prediction.batch_id, Prediction.risk_band)
+                    ).all()
+                    for bid, band, cnt in grouped:
+                        if bid in counts_by_batch and band in counts_by_batch[bid]:
+                            counts_by_batch[bid][band] = int(cnt)
+        except SQLAlchemyError as exc:
+            LOGGER.warning("list_batches_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+        items = [
+            _batch_to_summary(
+                b,
+                model_version=version_map.get(b.model_version_id, ""),
+                band_counts=RiskBandCounts(**counts_by_batch[b.id]),
+            )
+            for b in batches
+        ]
+        return BatchPageResponse(total=total, limit=limit, offset=offset, items=items)
+
+    @app.get(
+        "/api/v1/batches/{batch_id}",
+        response_model=BatchDetailResponse,
+        summary="Get batch summary and rows",
+        description="Return own batch summary plus filtered, sorted, paginated scored rows (404 if missing or unowned).",
+        tags=["Batches"],
+    )
+    def get_batch_detail(
+        request: Request,
+        batch_id: uuid.UUID,
+        current_user: Annotated[User, Depends(require_current_user)],
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        alert: bool | None = None,
+        risk_band: Literal["low", "medium", "high"] | None = None,
+        sort: Literal["row", "probability"] = "row",
+        order: Literal["asc", "desc"] | None = None,
+    ) -> BatchDetailResponse:
+        """Return own batch summary and paginated scored rows."""
+        _ = request
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                batch = session.scalar(
+                    select(Batch).where(Batch.id == batch_id, Batch.user_id == current_user.id)
+                )
+                if batch is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Batch not found.",
+                    )
+
+                model_ver = (
+                    session.scalar(
+                        select(ModelVersion.version).where(ModelVersion.id == batch.model_version_id)
+                    )
+                    or ""
+                )
+                band_map = {"low": 0, "medium": 0, "high": 0}
+                for band, cnt in session.execute(
+                    select(Prediction.risk_band, func.count())
+                    .where(Prediction.batch_id == batch.id, Prediction.user_id == current_user.id)
+                    .group_by(Prediction.risk_band)
+                ).all():
+                    if band in band_map:
+                        band_map[band] = int(cnt)
+
+                row_filters: list[Any] = [
+                    Prediction.batch_id == batch.id,
+                    Prediction.user_id == current_user.id,
+                ]
+                if alert is not None:
+                    row_filters.append(Prediction.alert.is_(alert))
+                if risk_band is not None:
+                    row_filters.append(Prediction.risk_band == risk_band)
+
+                total_matching = int(
+                    session.scalar(
+                        select(func.count()).select_from(Prediction).where(*row_filters)
+                    )
+                    or 0
+                )
+
+                effective_order = order or ("desc" if sort == "probability" else "asc")
+                if sort == "probability":
+                    order_expr = (
+                        Prediction.failure_probability.desc()
+                        if effective_order == "desc"
+                        else Prediction.failure_probability.asc()
+                    )
+                    tie_expr = Prediction.row_number.asc()
+                else:
+                    order_expr = (
+                        Prediction.row_number.desc()
+                        if effective_order == "desc"
+                        else Prediction.row_number.asc()
+                    )
+                    tie_expr = Prediction.created_at.asc()
+
+                rows = list(
+                    session.scalars(
+                        select(Prediction)
+                        .where(*row_filters)
+                        .order_by(order_expr, tie_expr)
+                        .limit(limit)
+                        .offset(offset)
+                    ).all()
+                )
+                machine_map = {
+                    m.id: m.name for m in session.scalars(select(Machine)).all()
+                }
+        except HTTPException:
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("get_batch_detail_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+        derived_list = _derived_from_rows(rows)
+        items = [
+            _batch_row_to_response(
+                row,
+                machine_name=machine_map.get(row.machine_id)
+                if row.machine_id is not None
+                else None,
+                model_version=model_ver,
+                derived_features=derived,
+            )
+            for row, derived in zip(rows, derived_list)
+        ]
+        summary_obj = _batch_to_summary(
+            batch,
+            model_version=model_ver,
+            band_counts=RiskBandCounts(**band_map),
+        )
+        return BatchDetailResponse(
+            batch=summary_obj,
+            total_rows_matching=total_matching,
+            limit=limit,
+            offset=offset,
+            items=items,
+        )
+
+    @app.get(
+        "/api/v1/batches/{batch_id}/export.csv",
+        summary="Export batch predictions as CSV",
+        description="Download all scored rows of caller's batch as CSV with formula-injection protection.",
+        tags=["Batches"],
+    )
+    def export_batch_csv(
+        request: Request,
+        batch_id: uuid.UUID,
+        current_user: Annotated[User, Depends(require_current_user)],
+    ) -> Response:
+        """Export all scored rows for an owned batch with CSV-injection quoting."""
+        _ = request
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                batch = session.scalar(
+                    select(Batch).where(Batch.id == batch_id, Batch.user_id == current_user.id)
+                )
+                if batch is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Batch not found.",
+                    )
+                model_ver = (
+                    session.scalar(
+                        select(ModelVersion.version).where(ModelVersion.id == batch.model_version_id)
+                    )
+                    or ""
+                )
+                rows = list(
+                    session.scalars(
+                        select(Prediction)
+                        .where(
+                            Prediction.batch_id == batch.id,
+                            Prediction.user_id == current_user.id,
+                        )
+                        .order_by(Prediction.row_number.asc())
+                    ).all()
+                )
+                machine_map = {
+                    m.id: m.name for m in session.scalars(select(Machine)).all()
+                }
+        except HTTPException:
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("export_batch_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+
+        csv_text = build_export_csv(
+            [
+                (
+                    row,
+                    machine_map.get(row.machine_id) if row.machine_id is not None else None,
+                    model_ver,
+                )
+                for row in rows
+            ]
+        )
+        stem = batch.filename[:-4] if batch.filename.lower().endswith(".csv") else batch.filename
+        safe_download_name = sanitize_filename(f"{stem}_results.csv", default="batch_results.csv")
+        return Response(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{safe_download_name}"'},
+        )
+
+    @app.delete(
+        "/api/v1/batches/{batch_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        summary="Delete batch",
+        description="Delete caller's batch and cascade delete its child prediction rows (404 if missing or unowned).",
+        tags=["Batches"],
+    )
+    def delete_batch(
+        request: Request,
+        batch_id: uuid.UUID,
+        current_user: Annotated[User, Depends(require_current_user)],
+    ) -> Response:
+        """Delete an owned batch and cascade delete child predictions."""
+        _ = request
+        engine, session_factory = _require_db_session_factory(app)
+        try:
+            connect_with_retry(engine, max_attempts=cfg.db_retry_attempts)
+            with session_factory() as session:
+                batch = session.scalar(
+                    select(Batch).where(Batch.id == batch_id, Batch.user_id == current_user.id)
+                )
+                if batch is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Batch not found.",
+                    )
+                session.delete(batch)
+                session.commit()
+        except HTTPException:
+            raise
+        except SQLAlchemyError as exc:
+            LOGGER.warning("delete_batch_db_failed")
+            raise ServiceUnavailableError("Database is temporarily unavailable.") from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     return app

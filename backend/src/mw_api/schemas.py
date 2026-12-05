@@ -105,6 +105,9 @@ class PredictionResponse(BaseModel):
     model_version: str | None = None
     machine_id: int | None
     user_id: uuid.UUID | None = None
+    batch_id: uuid.UUID | None = None
+    row_number: int | None = None
+    run_label: str | None = None
     type: Literal["L", "M", "H"]
     air_temperature_k: float
     process_temperature_k: float
@@ -117,6 +120,85 @@ class PredictionResponse(BaseModel):
     threshold_used: float
     warnings: dict[str, str]
     derived_features: DerivedFeatures
+
+
+class BatchRowError(BaseModel):
+    """Single row validation error captured during CSV batch parsing."""
+
+    row: int
+    field: str
+    message: str
+
+
+class RiskBandCounts(BaseModel):
+    """Breakdown of scored predictions across risk bands."""
+
+    low: int
+    medium: int
+    high: int
+
+
+class BatchPredictionRowResponse(BaseModel):
+    """Single scored row belonging to a batch."""
+
+    id: uuid.UUID
+    row_number: int | None
+    run_label: str | None
+    machine_id: int | None
+    machine_name: str | None = None
+    type: Literal["L", "M", "H"]
+    air_temperature_k: float
+    process_temperature_k: float
+    rotational_speed_rpm: float
+    torque_nm: float
+    tool_wear_min: float
+    failure_probability: float
+    alert: bool
+    risk_band: Literal["low", "medium", "high"]
+    threshold_used: float
+    model_version: str | None = None
+    warnings: dict[str, str]
+    derived_features: DerivedFeatures
+
+
+class BatchSummaryResponse(BaseModel):
+    """Summary metadata, counts, risk distribution, and capped errors for a batch."""
+
+    id: uuid.UUID
+    filename: str
+    created_at: datetime
+    model_version: str
+    total_rows: int
+    scored_rows: int
+    invalid_rows: int
+    alert_count: int
+    risk_band_counts: RiskBandCounts
+    errors: list[BatchRowError]
+
+
+class BatchCreateResponse(BatchSummaryResponse):
+    """Response returned by POST /api/v1/batches including top 10 highest-risk rows."""
+
+    top_risk_rows: list[BatchPredictionRowResponse]
+
+
+class BatchPageResponse(BaseModel):
+    """Paginated list of batches belonging to the signed-in user."""
+
+    total: int
+    limit: int
+    offset: int
+    items: list[BatchSummaryResponse]
+
+
+class BatchDetailResponse(BaseModel):
+    """Detailed batch summary paired with filtered/sorted paginated prediction rows."""
+
+    batch: BatchSummaryResponse
+    total_rows_matching: int
+    limit: int
+    offset: int
+    items: list[BatchPredictionRowResponse]
 
 
 class SimulateResponse(BaseModel):

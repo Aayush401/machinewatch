@@ -19,10 +19,11 @@ import { useTheme, type ThemePreference } from '../hooks/useTheme'
 import { ColdStartBanner } from './ColdStartBanner'
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Overview', end: true },
-  { to: '/score', label: 'Log a run', end: false },
-  { to: '/history', label: 'History', end: false },
-  { to: '/model', label: 'Model', end: false },
+  { to: '/', label: 'Overview', end: true, authOnly: false },
+  { to: '/score', label: 'Log a run', end: false, authOnly: false },
+  { to: '/history', label: 'History', end: false, authOnly: false },
+  { to: '/batches', label: 'Batches', end: false, authOnly: true },
+  { to: '/model', label: 'Model', end: false, authOnly: false },
 ] as const
 
 const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
@@ -53,6 +54,8 @@ export function Layout() {
   const closeUserMenu = (): void => setUserMenuOpenPath(null)
   const toggleUserMenu = (): void =>
     setUserMenuOpenPath((prev) => (prev === location.pathname ? null : location.pathname))
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => !item.authOnly || isAuthenticated)
 
   const handleLogout = (): void => {
     closeUserMenu()
@@ -174,7 +177,7 @@ export function Layout() {
           </NavLink>
 
           <nav className="primary-nav desktop-only" aria-label="Primary">
-            {NAV_ITEMS.map((item) => (
+            {visibleNavItems.map((item) => (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -272,7 +275,7 @@ export function Layout() {
               </button>
             </div>
             <nav className="mobile-nav" aria-label="Mobile primary">
-              {NAV_ITEMS.map((item) => (
+              {visibleNavItems.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}

@@ -1,6 +1,9 @@
 import type {
   ApiErrorEnvelope,
   AuditPageResponse,
+  BatchCreateResponse,
+  BatchDetailResponse,
+  BatchPageResponse,
   MachineListResponse,
   ModelMetadataResponse,
   PredictionPageResponse,
@@ -74,8 +77,14 @@ function extractFieldErrors(envelope: ApiErrorEnvelope | null): Record<string, s
 }
 
 function friendlyMessageForStatus(status: number, serverMessage?: string): string {
+  if (status === 413) {
+    return serverMessage || 'CSV file exceeds the 512 KB upload limit.'
+  }
   if (status === 429) {
     if (serverMessage && serverMessage.toLowerCase().includes('locked')) {
+      return serverMessage
+    }
+    if (serverMessage && serverMessage.toLowerCase().includes('batch upload limit')) {
       return serverMessage
     }
     return serverMessage && serverMessage.toLowerCase().includes('failed login')
@@ -125,13 +134,19 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
 
   const token = skipAuth ? null : authTokenProvider()
 
+  const hasExplicitContentType =
+    headers !== undefined &&
+    !Array.isArray(headers) &&
+    !(headers instanceof Headers) &&
+    Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')
+
   try {
     const response = await fetch(buildUrl(path), {
       ...rest,
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        ...(rest.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(rest.body && !hasExplicitContentType ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
@@ -151,6 +166,10 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
       const message = friendlyMessageForStatus(response.status, envelope?.error?.message)
       const fieldErrors = response.status === 422 ? extractFieldErrors(envelope) : {}
       throw new ApiClientError(response.status, code, message, fieldErrors)
+    }
+
+    if (response.status === 204) {
+      return undefined as T
     }
 
     return (await response.json()) as T
@@ -255,4 +274,103 @@ export function postSimulation(
     signal,
     skipAuth: true,
   })
+}
+
+export function uploadBatchCsv(csvText: string, filename: string): Promise<BatchCreateResponse> {
+  const qs = new URLSearchParams({ filename })
+  return apiFetch<BatchCreateResponse>(`/api/v1/batches?${qs.toString()}`, {
+    method: 'POST',
+    body: csvText,
+    timeoutMs: 60000,
+    headers: {
+      'Content-Type': 'text/csv',
+    },
+  })
+}
+
+export function fetchBatches(limit: number, offset: number): Promise<BatchPageResponse> {
+  const search = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+  return apiFetch<BatchPageResponse>(`/api/v1/batches?${search.toString()}`, {
+    method: 'GET',
+  })
+}
+
+export interface BatchDetailQueryParams {
+  limit: number
+  offset: number
+  alert?: boolean
+  risk_band?: RiskBand
+  sort?: 'row' | 'probability'
+  order?: 'asc' | 'desc'
+}
+
+export function fetchBatchDetail(
+  batchId: string,
+  params: BatchDetailQueryParams,
+): Promise<BatchDetailResponse> {
+  const search = new URLSearchParams({
+    limit: String(params.limit),
+    offset: String(params.offset),
+  })
+  if (params.alert !== undefined) {
+    search.set('alert', String(params.alert))
+  }
+  if (params.risk_band) {
+    search.set('risk_band', params.risk_band)
+  }
+  if (params.sort) {
+    search.set('sort', params.sort)
+  }
+  if (params.order) {
+    search.set('order', params.order)
+  }
+  return apiFetch<BatchDetailResponse>(`/api/v1/batches/${batchId}?${search.toString()}`, {
+    method: 'GET',
+  })
+}
+
+export function deleteBatch(batchId: string): Promise<void> {
+  return apiFetch<void>(`/api/v1/batches/${batchId}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function downloadCsvWithAuth(path: string, fallbackFilename: string): Promise<void> {
+  const token = authTokenProvider()
+  const response = await fetch(buildUrl(path), {
+    method: 'GET',
+    headers: {
+      Accept: 'text/csv',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+
+  if (!response.ok) {
+    let envelope: ApiErrorEnvelope | null = null
+    try {
+      envelope = (await response.json()) as ApiErrorEnvelope
+    } catch {
+      envelope = null
+    }
+    if (response.status === 401 && token && unauthorizedHandler) {
+      unauthorizedHandler()
+    }
+    const code = envelope?.error?.code ?? `http_${response.status}`
+    const message = friendlyMessageForStatus(response.status, envelope?.error?.message)
+    throw new ApiClientError(response.status, code, message)
+  }
+
+  const disp = response.headers.get('content-disposition') ?? ''
+  const match = /filename="([^"]+)"/i.exec(disp)
+  const filename = match?.[1] || fallbackFilename
+
+  const blob = await response.blob()
+  const objectUrl = window.URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = objectUrl
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.URL.revokeObjectURL(objectUrl)
 }

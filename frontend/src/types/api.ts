@@ -105,6 +105,71 @@ export interface AuditPageResponse {
   items: AuditEntry[]
 }
 
+export interface BatchRowError {
+  row: number
+  field: string
+  message: string
+}
+
+export interface RiskBandCounts {
+  low: number
+  medium: number
+  high: number
+}
+
+export interface BatchPredictionRow {
+  id: string
+  row_number: number | null
+  run_label: string | null
+  machine_id: number | null
+  machine_name: string | null
+  type: MachineType
+  air_temperature_k: number
+  process_temperature_k: number
+  rotational_speed_rpm: number
+  torque_nm: number
+  tool_wear_min: number
+  failure_probability: number
+  alert: boolean
+  risk_band: RiskBand
+  threshold_used: number
+  model_version: string | null
+  warnings: Record<string, string>
+  derived_features: DerivedFeatures
+}
+
+export interface BatchSummary {
+  id: string
+  filename: string
+  created_at: string
+  model_version: string
+  total_rows: number
+  scored_rows: number
+  invalid_rows: number
+  alert_count: number
+  risk_band_counts: RiskBandCounts
+  errors: BatchRowError[]
+}
+
+export interface BatchCreateResponse extends BatchSummary {
+  top_risk_rows: BatchPredictionRow[]
+}
+
+export interface BatchPageResponse {
+  total: number
+  limit: number
+  offset: number
+  items: BatchSummary[]
+}
+
+export interface BatchDetailResponse {
+  batch: BatchSummary
+  total_rows_matching: number
+  limit: number
+  offset: number
+  items: BatchPredictionRow[]
+}
+
 export interface MachineListResponse {
   total: number
   items: MachineRecord[]
