@@ -5,7 +5,7 @@ import { checkReady } from '../api/client'
 export type ReadinessPhase = 'checking' | 'waking' | 'ready' | 'error'
 
 const MAX_WAKE_DURATION_MS = 90000
-const SLOW_INDICATOR_MS = 1200
+const SLOW_INDICATOR_MS = 3500
 const BACKOFF_SCHEDULE_MS = [2000, 4000, 6000, 8000, 10000]
 
 export function useBackendReadiness(): {

@@ -8,7 +8,7 @@ import { ColdStartBanner } from './ColdStartBanner'
 
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', end: true },
-  { to: '/score', label: 'Score & Save', end: false },
+  { to: '/score', label: 'Log a run', end: false },
   { to: '/history', label: 'History', end: false },
   { to: '/model', label: 'Model', end: false },
 ] as const
@@ -113,7 +113,7 @@ export function Layout() {
 
       <header className="site-header">
         <div className="container header-inner">
-          <NavLink to="/" className="brand" aria-label="MachineWatch home">
+          <NavLink to="/" className="brand">
             <span className="brand-mark" aria-hidden="true">
               <Activity size={18} />
             </span>

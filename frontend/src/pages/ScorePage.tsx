@@ -5,6 +5,7 @@ import { useForm } from 'react-hook-form'
 
 import { ApiClientError, fetchMachines, postPrediction } from '../api/client'
 import { RiskBadge } from '../components/RiskBadge'
+import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import {
   NORMAL_RUN_EXAMPLE,
   RISKY_RUN_EXAMPLE,
@@ -25,6 +26,7 @@ const VALID_FORM_FIELDS = new Set<keyof RunInputFormValues>([
 ])
 
 export function ScorePage() {
+  useDocumentTitle('Log a Run — MachineWatch')
   const queryClient = useQueryClient()
   const [result, setResult] = useState<PredictionRecord | null>(null)
   const [serverBannerError, setServerBannerError] = useState<string | null>(null)

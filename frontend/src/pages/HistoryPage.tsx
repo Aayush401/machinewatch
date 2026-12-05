@@ -3,11 +3,13 @@ import { useState } from 'react'
 
 import { ApiClientError, fetchMachines, fetchPredictions } from '../api/client'
 import { RiskBadge } from '../components/RiskBadge'
+import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import type { RiskBand } from '../types/api'
 
 const PAGE_SIZE = 10
 
 export function HistoryPage() {
+  useDocumentTitle('Prediction History — MachineWatch')
   const [page, setPage] = useState(0)
   const [alertFilter, setAlertFilter] = useState<string>('all')
   const [riskFilter, setRiskFilter] = useState<string>('all')
@@ -140,7 +142,7 @@ export function HistoryPage() {
           <div className="state-box">
             <p className="empty-title">No predictions yet</p>
             <p className="muted">
-              Score a run on the Score page or adjust your active filters to see stored runs.
+              Submit a run on Log a run or adjust your active filters to see stored runs.
             </p>
           </div>
         ) : (

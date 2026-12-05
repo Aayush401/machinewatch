@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { ApiClientError, fetchModelMetadata } from '../api/client'
+import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import type { MetricWithCI } from '../types/api'
 
 function formatCI(metric: MetricWithCI): string {
@@ -8,6 +9,7 @@ function formatCI(metric: MetricWithCI): string {
 }
 
 export function ModelPage() {
+  useDocumentTitle('Model Card & Evidence — MachineWatch')
   const modelQuery = useQuery({
     queryKey: ['model-metadata'],
     queryFn: fetchModelMetadata,

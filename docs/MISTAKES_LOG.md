@@ -28,3 +28,13 @@ Record mistakes, root causes, and lessons learned here.
 - **What happened**: When `tests/test_api_db.py` ran before `tests/test_api_unit.py` and `tests/test_inference.py` in the same `pytest` process, `test_rate_limiting_429_and_structured_json_logs` captured 0 log lines and `test_version_check_behavior` saw empty `caplog.text`, even though both passed when run alone.
 - **Root cause**: `backend/migrations/env.py` called `logging.config.fileConfig(config.config_file_name)` with the default `disable_existing_loggers=True`, which disabled pre-existing `mw_api` and `mw_ml.inference` loggers for the rest of the Python process.
 - **Fix / Prevention**: Set `disable_existing_loggers=False` in `fileConfig(...)` (and `path_separator = os` in `backend/alembic.ini`), isolated each logging test with its own attached handler + state restoration, and added a regression test asserting `mw_api` stays enabled after in-process `alembic` upgrade. Rule: **always test with plain `pytest` in a fresh venv and run DB tests before log tests.**
+
+### 2026-12-05 — Unprovable `"zero test leakage"` claim in UI copy
+- **What happened**: The landing page copy stated `"trained with strict time-ordered splits and zero test leakage"`, which cannot be strictly proved (even chronological splits and label-shuffle sanity checks cannot prove zero leakage absolutely).
+- **Root cause**: Marketing-style exaggeration slipped into hero copy instead of sticking strictly to documented split and evaluation facts.
+- **Fix / Prevention**: Replaced with `"strict time-ordered splits and a single locked test evaluation"` and audited `frontend/` and `docs/` for `"zero"`, `"perfect"`, `"production-ready"`, and `"guaranteed"` phrasing. Rule: **make a claim only if a document in the repo proves it**.
+
+### 2026-12-05 — Lighthouse was run against the Vite dev server instead of the production build
+- **What happened**: Initial Lighthouse measurements were taken against the Vite dev server (`npm run dev`), reporting Performance 40 due to unbundled ESM transforms and HMR overhead rather than production assets.
+- **Root cause**: Measuring a development server conflates dev-mode bundling latency with real user bundle cost.
+- **Fix / Prevention**: Re-measured against the built production preview (`npm run build` + `npm run preview`, verified against running backend on port `8000`) and logged exact before/after metrics in `docs/PERF_LOG.md`. Rule: **audit the production build, and make a claim only if a document in the repo proves it**.

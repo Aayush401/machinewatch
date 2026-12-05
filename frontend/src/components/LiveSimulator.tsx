@@ -152,7 +152,6 @@ export function LiveSimulator() {
 
   return (
     <section
-      id="live-simulator"
       className="card simulator-card"
       aria-labelledby="simulator-heading"
     >
@@ -339,7 +338,7 @@ export function LiveSimulator() {
 
           <div className="sim-footer-link">
             <Link to="/score" className="btn btn-secondary btn-sm">
-              <span>Save a run on /score</span>
+              <span>Log a run on /score</span>
               <ArrowRight size={14} aria-hidden="true" />
             </Link>
           </div>

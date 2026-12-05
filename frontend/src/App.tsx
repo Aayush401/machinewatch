@@ -3,10 +3,8 @@ import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 import { Layout } from './components/Layout'
+import { LandingPage } from './pages/LandingPage'
 
-const LandingPage = lazy(() =>
-  import('./pages/LandingPage').then((m) => ({ default: m.LandingPage })),
-)
 const ScorePage = lazy(() =>
   import('./pages/ScorePage').then((m) => ({ default: m.ScorePage })),
 )
@@ -43,14 +41,7 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route element={<Layout />}>
-            <Route
-              path="/"
-              element={
-                <Suspense fallback={<RouteFallback />}>
-                  <LandingPage />
-                </Suspense>
-              }
-            />
+            <Route path="/" element={<LandingPage />} />
             <Route
               path="/score"
               element={
